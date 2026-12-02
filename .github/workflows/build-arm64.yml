@@ -24,6 +24,24 @@ jobs:
           yes | $SDKMGR --licenses > /dev/null 2>&1 || true
           $SDKMGR "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10909125" "cmake;3.22.1"
 
+      - name: Build PS1 ARM64 Core Library
+        run: |
+          git clone --depth 1 https://github.com/libretro/pcsx_rearmed.git /tmp/pcsx_rearmed
+          cd /tmp/pcsx_rearmed
+          sed -i 's/-lrt//g; s/-lpthread/-llog -lz/g' Makefile.libretro
+          TOOLCHAIN="$ANDROID_HOME/ndk/26.1.10909125/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          make -f Makefile.libretro -j$(nproc) \
+            platform=unix \
+            ARCH=arm64 \
+            HAVE_NEON=0 \
+            BUILTIN_GPU=peops \
+            DYNAREC=0 \
+            CC="$TOOLCHAIN/aarch64-linux-android24-clang" \
+            CXX="$TOOLCHAIN/aarch64-linux-android24-clang++" \
+            AR="$TOOLCHAIN/llvm-ar"
+          mkdir -p "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a"
+          cp pcsx_rearmed_libretro.so "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libpcsx_core.so"
+
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
