@@ -34,7 +34,7 @@ public class MainActivity extends AppCompatActivity {
     private GLSurfaceView glView;
     private boolean inGameScreen = false;
 
-    public native boolean nativeLoadAndStart(String romPath, String saveDir);
+    public native String nativeLoadAndStart(String romPath, String saveDir);
     public native void nativeUpdatePad(int mask);
     public native void nativeOnSurfaceCreated();
     public native void nativeOnSurfaceChanged(int width, int height);
@@ -195,8 +195,9 @@ public class MainActivity extends AppCompatActivity {
         String romPath = prefs.getString("rom_path", null);
         if (romPath == null || saveBaseDir == null) return;
 
-        if (!nativeLoadAndStart(romPath, saveBaseDir.getAbsolutePath())) {
-            Toast.makeText(this, "Gagal memuat ROM ke engine C++.", Toast.LENGTH_SHORT).show();
+        String result = nativeLoadAndStart(romPath, saveBaseDir.getAbsolutePath());
+        if (!"OK".equals(result)) {
+            Toast.makeText(this, result, Toast.LENGTH_LONG).show();
             return;
         }
 
