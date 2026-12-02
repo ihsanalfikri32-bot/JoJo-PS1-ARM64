@@ -46,7 +46,9 @@ JNIEXPORT void JNICALL
 Java_com_jojo_ps1_MainActivity_nativeOnDrawFrame(JNIEnv*, jobject) {
     if (!g_running) return;
     ps1_step_frame();
-    gles3_render_frame(ps1_get_framebuffer(), PS1_FB_WIDTH, PS1_FB_HEIGHT);
+    int fbW = 320, fbH = 240;
+    const uint32_t* fb = ps1_get_framebuffer(fbW, fbH);
+    gles3_render_frame(fb, fbW, fbH);
 }
 
 JNIEXPORT jboolean JNICALL
