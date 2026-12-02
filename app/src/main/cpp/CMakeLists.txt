@@ -13,6 +13,7 @@ find_library(log-lib log)
 find_library(android-lib android)
 find_library(gles3-lib GLESv3)
 find_library(egl-lib EGL)
+find_library(opensles-lib OpenSLES)
 
 target_link_libraries(
     jojo_ps1
@@ -20,4 +21,6 @@ target_link_libraries(
     ${log-lib}
     ${gles3-lib}
     ${egl-lib}
+    ${opensles-lib}
+    dl
 )
