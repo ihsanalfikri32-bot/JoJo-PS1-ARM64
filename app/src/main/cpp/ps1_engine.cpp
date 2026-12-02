@@ -1,38 +1,327 @@
 #include "ps1_engine.h"
+#include <dlfcn.h>
+#include <cstring>
+#include <algorithm>
 #include <fstream>
 #include <vector>
-#include <cstring>
+#include <mutex>
 #include <android/log.h>
+#include <SLES/OpenSLES.h>
+#include <SLES/OpenSLES_Android.h>
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "JoJoPS1Core", __VA_ARGS__)
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "JoJoPS1Core", __VA_ARGS__)
 
-static std::vector<uint32_t> g_frameBuffer(PS1_FB_WIDTH * PS1_FB_HEIGHT, 0xFF101018);
+struct retro_game_info {
+    const char* path;
+    const void* data;
+    size_t size;
+    const char* meta;
+};
+
+struct retro_system_av_info {
+    struct {
+        unsigned base_width;
+        unsigned base_height;
+        unsigned max_width;
+        unsigned max_height;
+        float aspect_ratio;
+    } geometry;
+    struct {
+        double fps;
+        double sample_rate;
+    } timing;
+};
+
+using retro_environment_t = bool (*)(unsigned cmd, void* data);
+using retro_video_refresh_t = void (*)(const void* data, unsigned width, unsigned height, size_t pitch);
+using retro_audio_sample_t = void (*)(int16_t left, int16_t right);
+using retro_audio_sample_batch_t = size_t (*)(const int16_t* data, size_t frames);
+using retro_input_poll_t = void (*)();
+using retro_input_state_t = int16_t (*)(unsigned port, unsigned device, unsigned index, unsigned id);
+
+static void* g_coreHandle = nullptr;
+static void (*p_retro_init)() = nullptr;
+static void (*p_retro_deinit)() = nullptr;
+static void (*p_retro_set_environment)(retro_environment_t) = nullptr;
+static void (*p_retro_set_video_refresh)(retro_video_refresh_t) = nullptr;
+static void (*p_retro_set_audio_sample)(retro_audio_sample_t) = nullptr;
+static void (*p_retro_set_audio_sample_batch)(retro_audio_sample_batch_t) = nullptr;
+static void (*p_retro_set_input_poll)(retro_input_poll_t) = nullptr;
+static void (*p_retro_set_input_state)(retro_input_state_t) = nullptr;
+static bool (*p_retro_load_game)(const retro_game_info* game) = nullptr;
+static void (*p_retro_unload_game)() = nullptr;
+static void (*p_retro_run)() = nullptr;
+static void (*p_retro_get_system_av_info)(retro_system_av_info* info) = nullptr;
+static size_t (*p_retro_serialize_size)() = nullptr;
+static bool (*p_retro_serialize)(void* data, size_t size) = nullptr;
+static bool (*p_retro_unserialize)(const void* data, size_t size) = nullptr;
+static void* (*p_retro_get_memory_data)(unsigned id) = nullptr;
+static size_t (*p_retro_get_memory_size)(unsigned id) = nullptr;
+
+static std::vector<uint32_t> g_frameBuffer(640 * 480, 0xFF000000);
+static int g_fbWidth = 320;
+static int g_fbHeight = 240;
+static std::mutex g_fbMutex;
+
 static uint16_t g_padMask = 0xFFFF;
-static std::string g_loadedRom;
+static std::string g_saveBaseDir;
+static std::string g_sysDir;
 static std::string g_memcard1Path;
-static uint32_t g_frameCounter = 0;
-static bool g_romValid = false;
+static int g_pixelFormat = 2;
+static bool g_coreReady = false;
+static int g_autoSaveCounter = 0;
+
+static SLObjectItf g_slEngineObj = nullptr;
+static SLEngineItf g_slEngine = nullptr;
+static SLObjectItf g_slOutputMix = nullptr;
+static SLObjectItf g_slPlayerObj = nullptr;
+static SLPlayItf g_slPlay = nullptr;
+static SLAndroidSimpleBufferQueueItf g_slBufQueue = nullptr;
+static constexpr int AUDIO_SLOTS = 8;
+static int16_t g_audioBuf[AUDIO_SLOTS][2048];
+static int g_audioBufIdx = 0;
+
+static void initAudio(int sampleRate) {
+    if (g_slEngineObj) return;
+    if (slCreateEngine(&g_slEngineObj, 0, nullptr, 0, nullptr, nullptr) != SL_RESULT_SUCCESS) return;
+    (*g_slEngineObj)->Realize(g_slEngineObj, SL_BOOLEAN_FALSE);
+    (*g_slEngineObj)->GetInterface(g_slEngineObj, SL_IID_ENGINE, &g_slEngine);
+    (*g_slEngine)->CreateOutputMix(g_slEngine, &g_slOutputMix, 0, nullptr, nullptr);
+    (*g_slOutputMix)->Realize(g_slOutputMix, SL_BOOLEAN_FALSE);
+
+    SLDataLocator_AndroidSimpleBufferQueue locBufq = {
+        SL_DATALOCATOR_ANDROIDSIMPLEBUFFERQUEUE,
+        static_cast<SLuint32>(AUDIO_SLOTS)
+    };
+    SLDataFormat_PCM formatPcm = {
+        SL_DATAFORMAT_PCM, 2,
+        static_cast<SLuint32>(sampleRate * 1000),
+        SL_PCMSAMPLEFORMAT_FIXED_16, SL_PCMSAMPLEFORMAT_FIXED_16,
+        SL_SPEAKER_FRONT_LEFT | SL_SPEAKER_FRONT_RIGHT,
+        SL_BYTEORDER_LITTLEENDIAN
+    };
+    SLDataSource audioSrc = {&locBufq, &formatPcm};
+    SLDataLocator_OutputMix locOutmix = {SL_DATALOCATOR_OUTPUTMIX, g_slOutputMix};
+    SLDataSink audioSnk = {&locOutmix, nullptr};
+
+    const SLInterfaceID ids[1] = {SL_IID_BUFFERQUEUE};
+    const SLboolean req[1] = {SL_BOOLEAN_TRUE};
+    if ((*g_slEngine)->CreateAudioPlayer(g_slEngine, &g_slPlayerObj, &audioSrc, &audioSnk, 1, ids, req) != SL_RESULT_SUCCESS) return;
+    (*g_slPlayerObj)->Realize(g_slPlayerObj, SL_BOOLEAN_FALSE);
+    (*g_slPlayerObj)->GetInterface(g_slPlayerObj, SL_IID_PLAY, &g_slPlay);
+    (*g_slPlayerObj)->GetInterface(g_slPlayerObj, SL_IID_BUFFERQUEUE, &g_slBufQueue);
+    (*g_slPlay)->SetPlayState(g_slPlay, SL_PLAYSTATE_PLAYING);
+}
+
+static void shutdownAudio() {
+    if (g_slPlay) {
+        (*g_slPlay)->SetPlayState(g_slPlay, SL_PLAYSTATE_STOPPED);
+        g_slPlay = nullptr;
+    }
+    if (g_slBufQueue) {
+        (*g_slBufQueue)->Clear(g_slBufQueue);
+        g_slBufQueue = nullptr;
+    }
+    if (g_slPlayerObj) {
+        (*g_slPlayerObj)->Destroy(g_slPlayerObj);
+        g_slPlayerObj = nullptr;
+    }
+    if (g_slOutputMix) {
+        (*g_slOutputMix)->Destroy(g_slOutputMix);
+        g_slOutputMix = nullptr;
+    }
+    if (g_slEngineObj) {
+        (*g_slEngineObj)->Destroy(g_slEngineObj);
+        g_slEngineObj = nullptr;
+        g_slEngine = nullptr;
+    }
+    g_audioBufIdx = 0;
+}
+
+static bool cbEnvironment(unsigned cmd, void* data) {
+    switch (cmd) {
+        case 3:  // RETRO_ENVIRONMENT_GET_CAN_DUPE
+            if (data) *static_cast<bool*>(data) = true;
+            return true;
+        case 8:  // RETRO_ENVIRONMENT_SET_PERFORMANCE_LEVEL
+        case 11: // RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS
+        case 35: // RETRO_ENVIRONMENT_SET_CONTROLLER_INFO
+            return true;
+        case 10: // RETRO_ENVIRONMENT_SET_PIXEL_FORMAT
+            if (data) g_pixelFormat = *static_cast<int*>(data);
+            return true;
+        case 9:  // RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY
+        case 31: // RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY
+            if (data) *static_cast<const char**>(data) = g_sysDir.c_str();
+            return true;
+        default:
+            return false;
+    }
+}
+
+static void cbVideoRefresh(const void* data, unsigned width, unsigned height, size_t pitch) {
+    if (!data || data == reinterpret_cast<const void*>(-1) || width == 0 || height == 0) return;
+    std::lock_guard<std::mutex> lock(g_fbMutex);
+    g_fbWidth = static_cast<int>(width);
+    g_fbHeight = static_cast<int>(height);
+    if (g_frameBuffer.size() < width * height) {
+        g_frameBuffer.resize(width * height);
+    }
+
+    const uint8_t* src = static_cast<const uint8_t*>(data);
+    for (unsigned y = 0; y < height; ++y) {
+        if (g_pixelFormat == 1) { // XRGB8888
+            const uint32_t* row = reinterpret_cast<const uint32_t*>(src + y * pitch);
+            for (unsigned x = 0; x < width; ++x) {
+                uint32_t p = row[x];
+                uint8_t r = (p >> 16) & 0xFF;
+                uint8_t g = (p >> 8) & 0xFF;
+                uint8_t b = p & 0xFF;
+                g_frameBuffer[y * width + x] = (0xFFu << 24) | (b << 16) | (g << 8) | r;
+            }
+        } else { // RGB565
+            const uint16_t* row = reinterpret_cast<const uint16_t*>(src + y * pitch);
+            for (unsigned x = 0; x < width; ++x) {
+                uint16_t p = row[x];
+                uint8_t r = ((p >> 11) & 0x1F) * 255 / 31;
+                uint8_t g = ((p >> 5) & 0x3F) * 255 / 63;
+                uint8_t b = (p & 0x1F) * 255 / 31;
+                g_frameBuffer[y * width + x] = (0xFFu << 24) | (b << 16) | (g << 8) | r;
+            }
+        }
+    }
+}
+
+static void cbAudioSample(int16_t, int16_t) {}
+
+static size_t cbAudioSampleBatch(const int16_t* data, size_t frames) {
+    if (g_slBufQueue && data && frames > 0) {
+        SLAndroidSimpleBufferQueueState state{};
+        if ((*g_slBufQueue)->GetState(g_slBufQueue, &state) == SL_RESULT_SUCCESS && state.count < AUDIO_SLOTS) {
+            size_t samples = std::min<size_t>(frames * 2, 2048);
+            std::memcpy(g_audioBuf[g_audioBufIdx], data, samples * sizeof(int16_t));
+            (*g_slBufQueue)->Enqueue(g_slBufQueue, g_audioBuf[g_audioBufIdx], samples * sizeof(int16_t));
+            g_audioBufIdx = (g_audioBufIdx + 1) % AUDIO_SLOTS;
+        }
+    }
+    return frames;
+}
+
+static void cbInputPoll() {}
+
+static int16_t cbInputState(unsigned port, unsigned device, unsigned, unsigned id) {
+    if (port != 0 || device != 1) return 0;
+    int ps1Bit = -1;
+    switch (id) {
+        case 0:  ps1Bit = 14; break; // B -> Cross (S)
+        case 1:  ps1Bit = 15; break; // Y -> Square (L)
+        case 2:  ps1Bit = 0;  break; // SELECT
+        case 3:  ps1Bit = 3;  break; // START
+        case 4:  ps1Bit = 4;  break; // UP
+        case 5:  ps1Bit = 6;  break; // DOWN
+        case 6:  ps1Bit = 7;  break; // LEFT
+        case 7:  ps1Bit = 5;  break; // RIGHT
+        case 8:  ps1Bit = 13; break; // A -> Circle (H)
+        case 9:  ps1Bit = 12; break; // X -> Triangle (M)
+        case 10: ps1Bit = 10; break; // L1 (SUPER)
+        case 11: ps1Bit = 11; break; // R1 (STAND)
+        case 12: ps1Bit = 8;  break; // L2 (ROLL)
+        case 13: ps1Bit = 9;  break; // R2
+    }
+    if (ps1Bit < 0) return 0;
+    return ((g_padMask & (1u << ps1Bit)) == 0) ? 1 : 0;
+}
+
+static void syncMemoryCardFromDisk() {
+    if (!p_retro_get_memory_data || !p_retro_get_memory_size) return;
+    void* mem = p_retro_get_memory_data(0);
+    size_t sz = p_retro_get_memory_size(0);
+    if (!mem || sz == 0) return;
+
+    std::ifstream in(g_memcard1Path, std::ios::binary);
+    if (in.is_open()) {
+        size_t bytesToRead = std::min<size_t>(sz, 131072);
+        in.read(static_cast<char*>(mem), bytesToRead);
+        LOGI("Memory Card dimuat (%zu bytes)", bytesToRead);
+    }
+}
+
+static void flushMemoryCardToDisk() {
+    if (!p_retro_get_memory_data || !p_retro_get_memory_size || g_memcard1Path.empty()) return;
+    void* mem = p_retro_get_memory_data(0);
+    size_t sz = p_retro_get_memory_size(0);
+    if (!mem || sz == 0) return;
+
+    std::ofstream out(g_memcard1Path, std::ios::binary);
+    if (out.is_open()) {
+        size_t bytesToWrite = std::min<size_t>(sz, 131072);
+        out.write(static_cast<const char*>(mem), bytesToWrite);
+    }
+}
 
 bool ps1_init(const std::string& romPath, const std::string& saveBaseDir) {
-    g_loadedRom = romPath;
-    g_memcard1Path = saveBaseDir + "/saves/memcard1.mcr";
+    if (g_coreReady) ps1_shutdown();
 
-    std::ifstream romFile(g_loadedRom, std::ios::binary | std::ios::ate);
-    if (!romFile.is_open()) {
-        LOGI("Gagal membuka ROM: %s", g_loadedRom.c_str());
-        g_romValid = false;
+    g_saveBaseDir = saveBaseDir;
+    g_sysDir = saveBaseDir + "/saves";
+    g_memcard1Path = g_sysDir + "/memcard1.mcr";
+
+    if (!g_coreHandle) {
+        g_coreHandle = dlopen("libpcsx_core.so", RTLD_LAZY);
+        if (!g_coreHandle) {
+            LOGE("Gagal memuat libpcsx_core.so: %s", dlerror());
+            return false;
+        }
+        p_retro_init = reinterpret_cast<void (*)()>(dlsym(g_coreHandle, "retro_init"));
+        p_retro_deinit = reinterpret_cast<void (*)()>(dlsym(g_coreHandle, "retro_deinit"));
+        p_retro_set_environment = reinterpret_cast<void (*)(retro_environment_t)>(dlsym(g_coreHandle, "retro_set_environment"));
+        p_retro_set_video_refresh = reinterpret_cast<void (*)(retro_video_refresh_t)>(dlsym(g_coreHandle, "retro_set_video_refresh"));
+        p_retro_set_audio_sample = reinterpret_cast<void (*)(retro_audio_sample_t)>(dlsym(g_coreHandle, "retro_set_audio_sample"));
+        p_retro_set_audio_sample_batch = reinterpret_cast<void (*)(retro_audio_sample_batch_t)>(dlsym(g_coreHandle, "retro_set_audio_sample_batch"));
+        p_retro_set_input_poll = reinterpret_cast<void (*)(retro_input_poll_t)>(dlsym(g_coreHandle, "retro_set_input_poll"));
+        p_retro_set_input_state = reinterpret_cast<void (*)(retro_input_state_t)>(dlsym(g_coreHandle, "retro_set_input_state"));
+        p_retro_load_game = reinterpret_cast<bool (*)(const retro_game_info*)>(dlsym(g_coreHandle, "retro_load_game"));
+        p_retro_unload_game = reinterpret_cast<void (*)()>(dlsym(g_coreHandle, "retro_unload_game"));
+        p_retro_run = reinterpret_cast<void (*)()>(dlsym(g_coreHandle, "retro_run"));
+        p_retro_get_system_av_info = reinterpret_cast<void (*)(retro_system_av_info*)>(dlsym(g_coreHandle, "retro_get_system_av_info"));
+        p_retro_serialize_size = reinterpret_cast<size_t (*)()>(dlsym(g_coreHandle, "retro_serialize_size"));
+        p_retro_serialize = reinterpret_cast<bool (*)(void*, size_t)>(dlsym(g_coreHandle, "retro_serialize"));
+        p_retro_unserialize = reinterpret_cast<bool (*)(const void*, size_t)>(dlsym(g_coreHandle, "retro_unserialize"));
+        p_retro_get_memory_data = reinterpret_cast<void* (*)(unsigned)>(dlsym(g_coreHandle, "retro_get_memory_data"));
+        p_retro_get_memory_size = reinterpret_cast<size_t (*)(unsigned)>(dlsym(g_coreHandle, "retro_get_memory_size"));
+    }
+
+    if (!p_retro_init || !p_retro_load_game || !p_retro_run) {
+        LOGE("Simbol Libretro tidak lengkap di libpcsx_core.so");
         return false;
     }
 
-    std::streamsize romSize = romFile.tellg();
-    romFile.seekg(0, std::ios::beg);
-    char header[16] = {0};
-    romFile.read(header, sizeof(header));
-    romFile.close();
+    p_retro_set_environment(cbEnvironment);
+    p_retro_set_video_refresh(cbVideoRefresh);
+    p_retro_set_audio_sample(cbAudioSample);
+    p_retro_set_audio_sample_batch(cbAudioSampleBatch);
+    p_retro_set_input_poll(cbInputPoll);
+    p_retro_set_input_state(cbInputState);
+    p_retro_init();
 
-    g_romValid = (romSize > 0);
-    LOGI("ROM berhasil dimuat (%lld bytes) | Save path: %s", (long long)romSize, g_memcard1Path.c_str());
-    return g_romValid;
+    retro_game_info game{};
+    game.path = romPath.c_str();
+    if (!p_retro_load_game(&game)) {
+        LOGE("Core PS1 gagal menjalankan ROM: %s", romPath.c_str());
+        p_retro_deinit();
+        return false;
+    }
+
+    retro_system_av_info av{};
+    if (p_retro_get_system_av_info) p_retro_get_system_av_info(&av);
+    int sampleRate = (av.timing.sample_rate > 8000) ? static_cast<int>(av.timing.sample_rate) : 44100;
+    initAudio(sampleRate);
+
+    syncMemoryCardFromDisk();
+    g_coreReady = true;
+    LOGI("Game JoJo PS1 berhasil dijalankan penuh!");
+    return true;
 }
 
 void ps1_set_pad_mask(uint16_t mask) {
@@ -40,49 +329,52 @@ void ps1_set_pad_mask(uint16_t mask) {
 }
 
 void ps1_step_frame() {
-    g_frameCounter++;
+    if (!g_coreReady || !p_retro_run) return;
+    p_retro_run();
 
-    for (int y = 0; y < PS1_FB_HEIGHT; ++y) {
-        for (int x = 0; x < PS1_FB_WIDTH; ++x) {
-            uint8_t r = static_cast<uint8_t>((x + g_frameCounter) & 0x3F);
-            uint8_t g = static_cast<uint8_t>((y + (g_frameCounter >> 1)) & 0x2F);
-            uint8_t b = g_romValid ? 0x68 : 0x20;
-            g_frameBuffer[y * PS1_FB_WIDTH + x] = (0xFFu << 24) | (b << 16) | (g << 8) | r;
-        }
-    }
-
-    for (int bit = 0; bit < 16; ++bit) {
-        bool pressed = ((g_padMask & (1u << bit)) == 0);
-        uint32_t color = pressed ? 0xFF00E5FF : 0xFF2A2A3A;
-        int startX = 16 + bit * 18;
-        for (int py = 12; py < 24; ++py) {
-            for (int px = startX; px < startX + 12; ++px) {
-                g_frameBuffer[py * PS1_FB_WIDTH + px] = color;
-            }
-        }
+    if (++g_autoSaveCounter >= 300) {
+        g_autoSaveCounter = 0;
+        flushMemoryCardToDisk();
     }
 }
 
-const uint32_t* ps1_get_framebuffer() {
+const uint32_t* ps1_get_framebuffer(int& outWidth, int& outHeight) {
+    std::lock_guard<std::mutex> lock(g_fbMutex);
+    outWidth = g_fbWidth;
+    outHeight = g_fbHeight;
     return g_frameBuffer.data();
 }
 
 bool ps1_save_state(const std::string& statePath) {
+    if (!g_coreReady || !p_retro_serialize_size || !p_retro_serialize) return false;
+    flushMemoryCardToDisk();
+    size_t sz = p_retro_serialize_size();
+    if (sz == 0) return false;
+    std::vector<uint8_t> buf(sz);
+    if (!p_retro_serialize(buf.data(), sz)) return false;
     std::ofstream out(statePath, std::ios::binary);
     if (!out.is_open()) return false;
-    out.write(reinterpret_cast<const char*>(&g_frameCounter), sizeof(g_frameCounter));
-    out.write(reinterpret_cast<const char*>(g_frameBuffer.data()), g_frameBuffer.size() * sizeof(uint32_t));
+    out.write(reinterpret_cast<const char*>(buf.data()), sz);
     return true;
 }
 
 bool ps1_load_state(const std::string& statePath) {
-    std::ifstream in(statePath, std::ios::binary);
+    if (!g_coreReady || !p_retro_unserialize) return false;
+    std::ifstream in(statePath, std::ios::binary | std::ios::ate);
     if (!in.is_open()) return false;
-    in.read(reinterpret_cast<char*>(&g_frameCounter), sizeof(g_frameCounter));
-    in.read(reinterpret_cast<char*>(g_frameBuffer.data()), g_frameBuffer.size() * sizeof(uint32_t));
-    return true;
+    size_t sz = static_cast<size_t>(in.tellg());
+    in.seekg(0, std::ios::beg);
+    std::vector<uint8_t> buf(sz);
+    in.read(reinterpret_cast<char*>(buf.data()), sz);
+    return p_retro_unserialize(buf.data(), sz);
 }
 
 void ps1_shutdown() {
-    g_romValid = false;
+    if (g_coreReady) {
+        flushMemoryCardToDisk();
+        if (p_retro_unload_game) p_retro_unload_game();
+        if (p_retro_deinit) p_retro_deinit();
+        g_coreReady = false;
+    }
+    shutdownAudio();
 }
