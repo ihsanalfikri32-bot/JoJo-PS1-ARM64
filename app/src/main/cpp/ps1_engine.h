@@ -2,7 +2,7 @@
 #include <cstdint>
 #include <string>
 
-bool ps1_init(const std::string& romPath, const std::string& saveBaseDir);
+std::string ps1_init(const std::string& romPath, const std::string& saveBaseDir);
 void ps1_set_pad_mask(uint16_t mask);
 void ps1_step_frame();
 const uint32_t* ps1_get_framebuffer(int& outWidth, int& outHeight);
