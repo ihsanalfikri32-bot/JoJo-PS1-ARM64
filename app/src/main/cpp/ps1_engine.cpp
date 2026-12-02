@@ -1,6 +1,7 @@
 #include "ps1_engine.h"
 #include <dlfcn.h>
 #include <cstring>
+#include <cctype>
 #include <algorithm>
 #include <fstream>
 #include <vector>
@@ -68,7 +69,7 @@ static uint16_t g_padMask = 0xFFFF;
 static std::string g_saveBaseDir;
 static std::string g_sysDir;
 static std::string g_memcard1Path;
-static int g_pixelFormat = 2;
+static int g_pixelFormat = 0; // 0 = 0RGB1555, 1 = XRGB8888, 2 = RGB565
 static bool g_coreReady = false;
 static int g_autoSaveCounter = 0;
 
@@ -146,11 +147,18 @@ static bool cbEnvironment(unsigned cmd, void* data) {
             return true;
         case 8:  // RETRO_ENVIRONMENT_SET_PERFORMANCE_LEVEL
         case 11: // RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS
+        case 16: // RETRO_ENVIRONMENT_SET_VARIABLES
         case 35: // RETRO_ENVIRONMENT_SET_CONTROLLER_INFO
             return true;
         case 10: // RETRO_ENVIRONMENT_SET_PIXEL_FORMAT
-            if (data) g_pixelFormat = *static_cast<int*>(data);
-            return true;
+            if (data) {
+                int fmt = *static_cast<int*>(data);
+                if (fmt == 0 || fmt == 1 || fmt == 2) {
+                    g_pixelFormat = fmt;
+                    return true;
+                }
+            }
+            return false;
         case 9:  // RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY
         case 31: // RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY
             if (data) *static_cast<const char**>(data) = g_sysDir.c_str();
@@ -180,12 +188,21 @@ static void cbVideoRefresh(const void* data, unsigned width, unsigned height, si
                 uint8_t b = p & 0xFF;
                 g_frameBuffer[y * width + x] = (0xFFu << 24) | (b << 16) | (g << 8) | r;
             }
-        } else { // RGB565
+        } else if (g_pixelFormat == 2) { // RGB565
             const uint16_t* row = reinterpret_cast<const uint16_t*>(src + y * pitch);
             for (unsigned x = 0; x < width; ++x) {
                 uint16_t p = row[x];
                 uint8_t r = ((p >> 11) & 0x1F) * 255 / 31;
                 uint8_t g = ((p >> 5) & 0x3F) * 255 / 63;
+                uint8_t b = (p & 0x1F) * 255 / 31;
+                g_frameBuffer[y * width + x] = (0xFFu << 24) | (b << 16) | (g << 8) | r;
+            }
+        } else { // 0RGB1555
+            const uint16_t* row = reinterpret_cast<const uint16_t*>(src + y * pitch);
+            for (unsigned x = 0; x < width; ++x) {
+                uint16_t p = row[x];
+                uint8_t r = ((p >> 10) & 0x1F) * 255 / 31;
+                uint8_t g = ((p >> 5) & 0x1F) * 255 / 31;
                 uint8_t b = (p & 0x1F) * 255 / 31;
                 g_frameBuffer[y * width + x] = (0xFFu << 24) | (b << 16) | (g << 8) | r;
             }
@@ -243,7 +260,6 @@ static void syncMemoryCardFromDisk() {
     if (in.is_open()) {
         size_t bytesToRead = std::min<size_t>(sz, 131072);
         in.read(static_cast<char*>(mem), bytesToRead);
-        LOGI("Memory Card dimuat (%zu bytes)", bytesToRead);
     }
 }
 
@@ -260,18 +276,19 @@ static void flushMemoryCardToDisk() {
     }
 }
 
-bool ps1_init(const std::string& romPath, const std::string& saveBaseDir) {
+std::string ps1_init(const std::string& romPath, const std::string& saveBaseDir) {
     if (g_coreReady) ps1_shutdown();
 
     g_saveBaseDir = saveBaseDir;
     g_sysDir = saveBaseDir + "/saves";
     g_memcard1Path = g_sysDir + "/memcard1.mcr";
+    g_pixelFormat = 0;
 
     if (!g_coreHandle) {
         g_coreHandle = dlopen("libpcsx_core.so", RTLD_LAZY);
         if (!g_coreHandle) {
-            LOGE("Gagal memuat libpcsx_core.so: %s", dlerror());
-            return false;
+            const char* err = dlerror();
+            return std::string("Error dlopen: ") + (err ? err : "unknown");
         }
         p_retro_init = reinterpret_cast<void (*)()>(dlsym(g_coreHandle, "retro_init"));
         p_retro_deinit = reinterpret_cast<void (*)()>(dlsym(g_coreHandle, "retro_deinit"));
@@ -293,8 +310,7 @@ bool ps1_init(const std::string& romPath, const std::string& saveBaseDir) {
     }
 
     if (!p_retro_init || !p_retro_load_game || !p_retro_run) {
-        LOGE("Simbol Libretro tidak lengkap di libpcsx_core.so");
-        return false;
+        return "Error: Simbol core PS1 tidak lengkap.";
     }
 
     p_retro_set_environment(cbEnvironment);
@@ -305,12 +321,32 @@ bool ps1_init(const std::string& romPath, const std::string& saveBaseDir) {
     p_retro_set_input_state(cbInputState);
     p_retro_init();
 
+    // Otomatis buat file .cue jika user meng-import file .bin tunggal
+    std::string effectivePath = romPath;
+    if (effectivePath.size() >= 4) {
+        std::string ext = effectivePath.substr(effectivePath.size() - 4);
+        for (auto& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (ext == ".bin") {
+            size_t slash = effectivePath.find_last_of("/\\");
+            std::string dir = (slash != std::string::npos) ? effectivePath.substr(0, slash + 1) : "";
+            std::string fileOnly = (slash != std::string::npos) ? effectivePath.substr(slash + 1) : effectivePath;
+            std::string cuePath = dir + "auto_disc.cue";
+            std::ofstream cueOut(cuePath, std::ios::binary);
+            if (cueOut.is_open()) {
+                cueOut << "FILE \"" << fileOnly << "\" BINARY\r\n";
+                cueOut << "  TRACK 01 MODE2/2352\r\n";
+                cueOut << "    INDEX 01 00:00:00\r\n";
+                cueOut.close();
+                effectivePath = cuePath;
+            }
+        }
+    }
+
     retro_game_info game{};
-    game.path = romPath.c_str();
+    game.path = effectivePath.c_str();
     if (!p_retro_load_game(&game)) {
-        LOGE("Core PS1 gagal menjalankan ROM: %s", romPath.c_str());
         p_retro_deinit();
-        return false;
+        return "Error: Core gagal membuka file ROM (" + effectivePath + ")";
     }
 
     retro_system_av_info av{};
@@ -320,8 +356,7 @@ bool ps1_init(const std::string& romPath, const std::string& saveBaseDir) {
 
     syncMemoryCardFromDisk();
     g_coreReady = true;
-    LOGI("Game JoJo PS1 berhasil dijalankan penuh!");
-    return true;
+    return "";
 }
 
 void ps1_set_pad_mask(uint16_t mask) {
