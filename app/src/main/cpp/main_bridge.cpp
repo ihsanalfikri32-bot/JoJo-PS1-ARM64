@@ -8,7 +8,7 @@ static std::string g_saveBaseDir;
 
 extern "C" {
 
-JNIEXPORT jboolean JNICALL
+JNIEXPORT jstring JNICALL
 Java_com_jojo_ps1_MainActivity_nativeLoadAndStart(
         JNIEnv* env, jobject, jstring romPath, jstring saveDir) {
     const char* cRom = env->GetStringUTFChars(romPath, nullptr);
@@ -20,11 +20,12 @@ Java_com_jojo_ps1_MainActivity_nativeLoadAndStart(
     env->ReleaseStringUTFChars(romPath, cRom);
     env->ReleaseStringUTFChars(saveDir, cSave);
 
-    if (!ps1_init(rom, g_saveBaseDir)) {
-        return JNI_FALSE;
+    std::string err = ps1_init(rom, g_saveBaseDir);
+    if (!err.empty()) {
+        return env->NewStringUTF(err.c_str());
     }
     g_running = true;
-    return JNI_TRUE;
+    return env->NewStringUTF("OK");
 }
 
 JNIEXPORT void JNICALL
