@@ -1,5 +1,6 @@
 package com.jojo.psx
 
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.net.Uri
@@ -25,10 +26,12 @@ import java.util.zip.ZipInputStream
 class MainActivity : AppCompatActivity() {
 
     private lateinit var statusText: TextView
+    private lateinit var playButton: Button
     private lateinit var importButton: Button
     private lateinit var loadingBar: ProgressBar
     private val ioExecutor: ExecutorService = Executors.newSingleThreadExecutor()
 
+    private var readyGameFile: File? = null
     private val supportedExtensions = setOf("chd", "bin", "iso", "img", "pbp", "zip")
 
     private val pickRomLauncher = registerForActivityResult(
@@ -46,16 +49,35 @@ class MainActivity : AppCompatActivity() {
         try {
             val biosOk = NativeCore.nativeInitCore()
             if (biosOk) {
-                statusText.text = "BIOS PS1 sudah tertanam otomatis.\nTekan tombol di bawah untuk langsung memilih & mainkan game."
                 importButton.isEnabled = true
+                restorePreviouslyImportedGame()
             } else {
                 statusText.text = "Gagal menginisialisasi BIOS tertanam di native core."
                 importButton.isEnabled = false
+                playButton.visibility = View.GONE
             }
         } catch (t: Throwable) {
             statusText.text = "Gagal memuat library native ARM64:\n${t.message}"
             importButton.isEnabled = false
+            playButton.visibility = View.GONE
         }
+    }
+
+    private fun restorePreviouslyImportedGame() {
+        val prefs = getSharedPreferences("psx_launcher_prefs", MODE_PRIVATE)
+        val savedPath = prefs.getString("last_rom_path", null)
+        if (!savedPath.isNullOrEmpty()) {
+            val file = File(savedPath)
+            if (file.exists() && file.length() > 0L && NativeCore.nativeLoadGame(file.absolutePath)) {
+                readyGameFile = file
+                playButton.visibility = View.VISIBLE
+                playButton.isEnabled = true
+                statusText.text = "BIOS PS1 aktif otomatis.\nGame siap dimainkan: ${file.name}"
+                return
+            }
+        }
+        playButton.visibility = View.GONE
+        statusText.text = "BIOS PS1 sudah tertanam otomatis.\nImpor file game (.bin, .chd, .iso, .zip) untuk langsung bermain."
     }
 
     private fun setupSimpleUi() {
@@ -79,11 +101,32 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#B0B7C3"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             gravity = Gravity.CENTER
-            setPadding(0, dp(16), 0, dp(28))
+            setPadding(0, dp(16), 0, dp(24))
+        }
+
+        playButton = Button(this).apply {
+            text = "▶  PLAY GAME"
+            isAllCaps = true
+            typeface = Typeface.DEFAULT_BOLD
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#16A34A"))
+            setPadding(dp(32), dp(18), dp(32), dp(18))
+            visibility = View.GONE
+            setOnClickListener {
+                launchGameScreen()
+            }
+        }
+
+        val spacer = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(14)
+            )
         }
 
         importButton = Button(this).apply {
-            text = "IMPORT GAME & MAIN"
+            text = "IMPORT GAME (.BIN / .CHD / .ZIP)"
             isAllCaps = true
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.parseColor("#2563EB"))
@@ -101,9 +144,24 @@ class MainActivity : AppCompatActivity() {
 
         root.addView(titleText)
         root.addView(statusText)
+        root.addView(playButton)
+        root.addView(spacer)
         root.addView(importButton)
         root.addView(loadingBar)
         setContentView(root)
+    }
+
+    private fun launchGameScreen() {
+        val game = readyGameFile
+        if (game == null || !game.exists()) {
+            Toast.makeText(this, "Silakan impor file game terlebih dahulu.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!NativeCore.nativeLoadGame(game.absolutePath)) {
+            Toast.makeText(this, "Gagal memuat ROM ke core PS1.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        startActivity(Intent(this, GameActivity::class.java))
     }
 
     private fun handleSelectedRomUri(uri: Uri) {
@@ -124,27 +182,34 @@ class MainActivity : AppCompatActivity() {
                     mkdirs()
                 }
 
-                val readyRomFile: File? = if (ext == "zip") {
+                val importedFile: File? = if (ext == "zip") {
                     extractZipRom(uri, romCacheDir)
                 } else {
                     copyUriToFile(uri, File(romCacheDir, sanitizeFileName(displayName)))
                 }
 
-                if (readyRomFile == null || !readyRomFile.exists() || readyRomFile.length() == 0L) {
+                if (importedFile == null || !importedFile.exists() || importedFile.length() == 0L) {
                     updateUiSafe(false, "Gagal membaca file ROM atau tidak ada file game valid di dalam arsip.")
                     return@execute
                 }
 
-                val launched = NativeCore.nativeLoadGame(readyRomFile.absolutePath)
+                val launched = NativeCore.nativeLoadGame(importedFile.absolutePath)
+                if (launched) {
+                    readyGameFile = importedFile
+                    getSharedPreferences("psx_launcher_prefs", MODE_PRIVATE)
+                        .edit()
+                        .putString("last_rom_path", importedFile.absolutePath)
+                        .apply()
+                }
+
                 updateUiSafe(
-                    false,
-                    if (launched) {
-                        "Game dimuat: ${readyRomFile.name}\nMemulai permainan..."
+                    loading = false,
+                    message = if (launched) {
+                        "Game dimuat: ${importedFile.name}\nTekan PLAY GAME jika layar tidak terbuka otomatis."
                     } else {
-                        "Core gagal menjalankan ROM: ${readyRomFile.name}"
+                        "Core gagal menjalankan ROM: ${importedFile.name}"
                     },
-                    showToast = launched,
-                    toastMsg = "Memulai ${readyRomFile.name}"
+                    autoStartGame = launched
                 )
             } catch (e: Exception) {
                 updateUiSafe(false, "Terjadi kesalahan saat impor game: ${e.message}")
@@ -155,16 +220,18 @@ class MainActivity : AppCompatActivity() {
     private fun updateUiSafe(
         loading: Boolean,
         message: String,
-        showToast: Boolean = false,
-        toastMsg: String = ""
+        autoStartGame: Boolean = false
     ) {
         if (isFinishing || isDestroyed) return
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
             setLoadingState(loading, message)
-            if (showToast) {
-                Toast.makeText(this, toastMsg, Toast.LENGTH_SHORT).show()
-                // TODO: Pindah ke Activity/SurfaceView OpenGL ES layar permainan kamu di sini
+            if (readyGameFile != null && readyGameFile!!.exists()) {
+                playButton.visibility = View.VISIBLE
+                playButton.isEnabled = true
+            }
+            if (autoStartGame) {
+                launchGameScreen()
             }
         }
     }
@@ -244,6 +311,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun setLoadingState(loading: Boolean, message: String) {
         importButton.isEnabled = !loading
+        playButton.isEnabled = !loading
         loadingBar.visibility = if (loading) View.VISIBLE else View.GONE
         statusText.text = message
     }
