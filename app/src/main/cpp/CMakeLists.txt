@@ -1,30 +1,26 @@
 cmake_minimum_required(VERSION 3.22.1)
-project("jojops1port")
+project("native-lib")
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 add_library(
-    jojops1port
+    native-lib
     SHARED
-    VideoDriver.cpp
-    GraphicsSettings.cpp
-    EngineState.cpp
-    CheatManager.cpp
-    JniBridge.cpp
+    native-lib.cpp
 )
 
 find_library(log-lib log)
 find_library(android-lib android)
 find_library(egl-lib EGL)
 find_library(gles3-lib GLESv3)
-find_library(vulkan-lib vulkan)
+find_library(opensles-lib OpenSLES)
 
 target_link_libraries(
-    jojops1port
+    native-lib
     ${log-lib}
     ${android-lib}
     ${egl-lib}
     ${gles3-lib}
-    ${vulkan-lib}
+    ${opensles-lib}
 )
