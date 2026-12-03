@@ -10,6 +10,7 @@ add_library(
     psxcore
     SHARED
     psx_bios_loader.cpp
+    psx_renderer.cpp
     native_bridge.cpp
 )
 
@@ -29,9 +30,11 @@ target_compile_options(
 
 find_library(log-lib log)
 find_library(android-lib android)
+find_library(gles2-lib GLESv2)
 
 target_link_libraries(
     psxcore
     ${log-lib}
     ${android-lib}
+    ${gles2-lib}
 )
