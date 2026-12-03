@@ -5,7 +5,6 @@
 #include <fstream>
 #include <mutex>
 #include <string>
-#include <vector>
 #include "psx_bios_loader.h"
 
 #define LOG_TAG "PSX_NATIVE_BRIDGE"
@@ -60,7 +59,6 @@ bool ValidateRomFile(const std::string& path, std::uintmax_t& outSize) {
 
 } // namespace
 
-// Akses helper C jika file C/C++ lain di core kamu butuh pointer BIOS secara langsung
 extern "C" const uint8_t* psx_get_embedded_bios_ptr(void) {
     std::lock_guard<std::mutex> lock(g_coreMutex);
     if (!EnsureBiosInitializedLocked()) {
@@ -105,7 +103,6 @@ Java_com_jojo_psx_NativeCore_nativeLoadGame(
 
     std::lock_guard<std::mutex> lock(g_coreMutex);
 
-    // Pastikan BIOS tertanam sudah terpasang otomatis sebelum ROM dimuat
     if (!EnsureBiosInitializedLocked()) {
         return JNI_FALSE;
     }
