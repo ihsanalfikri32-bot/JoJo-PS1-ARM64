@@ -18,18 +18,39 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
+      - name: Cache Gradle Dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
       - name: Accept Licenses & Install NDK + CMake
         run: |
-          SDKMGR="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          yes | $SDKMGR --licenses > /dev/null 2>&1 || true
-          $SDKMGR "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10909125" "cmake;3.22.1"
+          set -e
+          ANDROID_SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMGR="$ANDROID_SDK/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMGR" ]; then
+            SDKMGR=$(find "$ANDROID_SDK/cmdline-tools" -name sdkmanager | head -n 1)
+          fi
+          yes | "$SDKMGR" --licenses > /dev/null 2>&1 || true
+          "$SDKMGR" "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10909125" "cmake;3.22.1"
 
       - name: Build PS1 ARM64 Dynarec Core Library
         run: |
+          set -eo pipefail
+          rm -rf /tmp/pcsx_rearmed
           git clone --depth 1 https://github.com/libretro/pcsx_rearmed.git /tmp/pcsx_rearmed
           cd /tmp/pcsx_rearmed
           sed -i 's/-lrt//g; s/-lpthread/-llog -lz/g' Makefile.libretro
-          TOOLCHAIN="$ANDROID_HOME/ndk/26.1.10909125/toolchains/llvm/prebuilt/linux-x86_64/bin"
+
+          ANDROID_SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          NDK_DIR="$ANDROID_SDK/ndk/26.1.10909125"
+          TOOLCHAIN="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin"
+
           make -f Makefile.libretro -j$(nproc) \
             platform=unix \
             ARCH=arm64 \
@@ -38,24 +59,53 @@ jobs:
             CC="$TOOLCHAIN/aarch64-linux-android24-clang" \
             CXX="$TOOLCHAIN/aarch64-linux-android24-clang++" \
             AR="$TOOLCHAIN/llvm-ar"
-          mkdir -p "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a"
-          cp pcsx_rearmed_libretro.so "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libpcsx_core.so"
+
+          JNILIBS_DIR="$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a"
+          mkdir -p "$JNILIBS_DIR"
+          cp -f pcsx_rearmed_libretro.so "$JNILIBS_DIR/libpcsx_core.so"
+
+          LIBCXX="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so"
+          if [ ! -f "$LIBCXX" ]; then
+            LIBCXX=$(find "$NDK_DIR" -name "libc++_shared.so" | grep "aarch64-linux-android" | head -n 1)
+          fi
+          if [ ! -f "$LIBCXX" ]; then
+            echo "ERROR: libc++_shared.so untuk arm64 tidak ditemukan di NDK!"
+            exit 1
+          fi
+          cp -f "$LIBCXX" "$JNILIBS_DIR/libc++_shared.so"
+
+          echo "=== Verifikasi Library Native ARM64 ==="
+          ls -lh "$JNILIBS_DIR/"
+          "$TOOLCHAIN/llvm-readelf" -d "$JNILIBS_DIR/libpcsx_core.so" | grep NEEDED
 
       - name: Setup Gradle 8.5 (Anti-Timeout)
         run: |
-          if curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 15 --max-time 120 \
+          set -e
+          if curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 15 --speed-limit 10240 --speed-time 20 \
             -o /tmp/gradle.zip https://services.gradle.org/distributions/gradle-8.5-bin.zip; then
-            sudo unzip -q /tmp/gradle.zip -d /opt
-            echo "/opt/gradle-8.5/bin" >> $GITHUB_PATH
+            sudo unzip -qo /tmp/gradle.zip -d /opt
+            echo "/opt/gradle-8.5/bin" >> "$GITHUB_PATH"
           else
-            echo "Fallback ke Gradle bawaan runner: $(which gradle || true)"
+            echo "Peringatan: Unduhan Gradle 8.5 gagal, memakai Gradle bawaan runner"
           fi
 
       - name: Compile ARM64 Debug APK
-        run: gradle assembleDebug --no-daemon --stacktrace
+        run: |
+          set -e
+          gradle --version
+          gradle assembleDebug --no-daemon --stacktrace
+          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$APK_PATH" ]; then
+            echo "ERROR: File app-debug.apk tidak terbentuk!"
+            exit 1
+          fi
+          echo "=== Verifikasi Isi .so di Dalam APK ==="
+          unzip -l "$APK_PATH" | grep '\.so$'
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: JoJo-PS1-ARM64-APK
           path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          
