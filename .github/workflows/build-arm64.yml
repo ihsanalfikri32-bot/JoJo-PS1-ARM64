@@ -41,17 +41,21 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a"
           cp pcsx_rearmed_libretro.so "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libpcsx_core.so"
 
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.5'
+      - name: Setup Gradle 8.5 (Anti-Timeout)
+        run: |
+          if curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 15 --max-time 120 \
+            -o /tmp/gradle.zip https://services.gradle.org/distributions/gradle-8.5-bin.zip; then
+            sudo unzip -q /tmp/gradle.zip -d /opt
+            echo "/opt/gradle-8.5/bin" >> $GITHUB_PATH
+          else
+            echo "Fallback ke Gradle bawaan runner: $(which gradle || true)"
+          fi
 
       - name: Compile ARM64 Debug APK
-        run: gradle assembleDebug --no-daemon
+        run: gradle assembleDebug --no-daemon --stacktrace
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: JoJo-PS1-ARM64-APK
           path: app/build/outputs/apk/debug/app-debug.apk
-          
