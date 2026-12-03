@@ -1157,12 +1157,12 @@ namespace {
 } // namespace
 
 // ============================================================================
-// 7. JNI BRIDGE (COCOK 100% DENGAN package com.dtoucher.jojops1.MainActivity)
+// 7. JNI BRIDGE (COCOK 100% DENGAN package com.jojo.ps1.MainActivity)
 // ============================================================================
 extern "C" {
 
 JNIEXPORT void JNICALL
-Java_com_dtoucher_jojops1_MainActivity_nativeOnSurfaceCreated(JNIEnv* env, jobject, jobject surface) {
+Java_com_jojo_ps1_MainActivity_nativeOnSurfaceCreated(JNIEnv* env, jobject, jobject surface) {
     ensureEmuThreadStarted();
     ANativeWindow* win = surface ? ANativeWindow_fromSurface(env, surface) : nullptr;
     {
@@ -1176,13 +1176,13 @@ Java_com_dtoucher_jojops1_MainActivity_nativeOnSurfaceCreated(JNIEnv* env, jobje
 }
 
 JNIEXPORT void JNICALL
-Java_com_dtoucher_jojops1_MainActivity_nativeOnSurfaceChanged(JNIEnv*, jobject, jint width, jint height) {
+Java_com_jojo_ps1_MainActivity_nativeOnSurfaceChanged(JNIEnv*, jobject, jint width, jint height) {
     if (width > 0) g_screenW.store(width);
     if (height > 0) g_screenH.store(height);
 }
 
 JNIEXPORT void JNICALL
-Java_com_dtoucher_jojops1_MainActivity_nativeOnSurfaceDestroyed(JNIEnv*, jobject) {
+Java_com_jojo_ps1_MainActivity_nativeOnSurfaceDestroyed(JNIEnv*, jobject) {
     {
         std::lock_guard<std::mutex> lock(g_winMutex);
         if (g_pendingWindow) {
@@ -1194,7 +1194,7 @@ Java_com_dtoucher_jojops1_MainActivity_nativeOnSurfaceDestroyed(JNIEnv*, jobject
 }
 
 JNIEXPORT jstring JNICALL
-Java_com_dtoucher_jojops1_MainActivity_nativeStartCoreAndRom(
+Java_com_jojo_ps1_MainActivity_nativeStartCoreAndRom(
     JNIEnv* env, jobject, jstring jCorePath, jstring jRomPath, jstring jSystemDir, jstring jSaveDir) {
     ensureEmuThreadStarted();
 
@@ -1298,53 +1298,53 @@ Java_com_dtoucher_jojops1_MainActivity_nativeStartCoreAndRom(
 }
 
 JNIEXPORT void JNICALL
-Java_com_dtoucher_jojops1_MainActivity_nativeSetJoypadMask(JNIEnv*, jobject, jint mask) {
+Java_com_jojo_ps1_MainActivity_nativeSetJoypadMask(JNIEnv*, jobject, jint mask) {
     g_joypadMask.store(static_cast<uint32_t>(mask));
 }
 
 JNIEXPORT jstring JNICALL
-Java_com_dtoucher_jojops1_MainActivity_nativeSwitchVideoDriver(JNIEnv* env, jobject, jint driverIndex) {
+Java_com_jojo_ps1_MainActivity_nativeSwitchVideoDriver(JNIEnv* env, jobject, jint driverIndex) {
     std::lock_guard<std::mutex> lock(g_winMutex);
     std::string status = g_videoDriver.switchDriver(static_cast<int>(driverIndex), g_pendingWindow);
     return env->NewStringUTF(status.c_str());
 }
 
 JNIEXPORT void JNICALL
-Java_com_dtoucher_jojops1_MainActivity_nativeSetAspectRatio(JNIEnv*, jobject, jint ratioIndex) {
+Java_com_jojo_ps1_MainActivity_nativeSetAspectRatio(JNIEnv*, jobject, jint ratioIndex) {
     g_renderer.setAspectRatio(static_cast<int>(ratioIndex));
 }
 
 JNIEXPORT void JNICALL
-Java_com_dtoucher_jojops1_MainActivity_nativeSetTextureFilter(JNIEnv*, jobject, jint filterIndex) {
+Java_com_jojo_ps1_MainActivity_nativeSetTextureFilter(JNIEnv*, jobject, jint filterIndex) {
     g_renderer.setTextureFilter(static_cast<int>(filterIndex));
 }
 
 JNIEXPORT void JNICALL
-Java_com_dtoucher_jojops1_MainActivity_nativeOpenSettings(JNIEnv*, jobject) {
+Java_com_jojo_ps1_MainActivity_nativeOpenSettings(JNIEnv*, jobject) {
     g_paused.store(true);
     g_audio.setPaused(true);
 }
 
 JNIEXPORT void JNICALL
-Java_com_dtoucher_jojops1_MainActivity_nativeCloseSettings(JNIEnv*, jobject) {
+Java_com_jojo_ps1_MainActivity_nativeCloseSettings(JNIEnv*, jobject) {
     g_paused.store(false);
     g_audio.setPaused(false);
 }
 
 JNIEXPORT void JNICALL
-Java_com_dtoucher_jojops1_MainActivity_nativeRequestExitGame(JNIEnv*, jobject) {
+Java_com_jojo_ps1_MainActivity_nativeRequestExitGame(JNIEnv*, jobject) {
     g_paused.store(true);
     g_audio.setPaused(true);
 }
 
 JNIEXPORT void JNICALL
-Java_com_dtoucher_jojops1_MainActivity_nativeCancelExit(JNIEnv*, jobject) {
+Java_com_jojo_ps1_MainActivity_nativeCancelExit(JNIEnv*, jobject) {
     g_paused.store(false);
     g_audio.setPaused(false);
 }
 
 JNIEXPORT void JNICALL
-Java_com_dtoucher_jojops1_MainActivity_nativeConfirmExit(JNIEnv*, jobject) {
+Java_com_jojo_ps1_MainActivity_nativeConfirmExit(JNIEnv*, jobject) {
     g_paused.store(true);
     g_audio.setPaused(true);
     {
@@ -1358,36 +1358,36 @@ Java_com_dtoucher_jojops1_MainActivity_nativeConfirmExit(JNIEnv*, jobject) {
 }
 
 JNIEXPORT void JNICALL
-Java_com_dtoucher_jojops1_MainActivity_nativeSaveMemoryCard(JNIEnv*, jobject) {
+Java_com_jojo_ps1_MainActivity_nativeSaveMemoryCard(JNIEnv*, jobject) {
     std::lock_guard<std::mutex> lock(g_coreMutex);
     saveMemoryCardLocked();
 }
 
 JNIEXPORT void JNICALL
-Java_com_dtoucher_jojops1_MainActivity_nativeSetCheatRegion(JNIEnv*, jobject, jint regionIndex) {
+Java_com_jojo_ps1_MainActivity_nativeSetCheatRegion(JNIEnv*, jobject, jint regionIndex) {
     g_cheats.setRegion(static_cast<int>(regionIndex));
     g_cheatsDirty.store(true);
 }
 
 JNIEXPORT jstring JNICALL
-Java_com_dtoucher_jojops1_MainActivity_nativeGetCheatsJson(JNIEnv* env, jobject) {
+Java_com_jojo_ps1_MainActivity_nativeGetCheatsJson(JNIEnv* env, jobject) {
     return env->NewStringUTF(g_cheats.exportJson().c_str());
 }
 
 JNIEXPORT void JNICALL
-Java_com_dtoucher_jojops1_MainActivity_nativeToggleCheat(JNIEnv*, jobject, jint cheatId, jboolean enabled) {
+Java_com_jojo_ps1_MainActivity_nativeToggleCheat(JNIEnv*, jobject, jint cheatId, jboolean enabled) {
     g_cheats.toggleCheat(static_cast<int>(cheatId), enabled == JNI_TRUE);
     g_cheatsDirty.store(true);
 }
 
 JNIEXPORT void JNICALL
-Java_com_dtoucher_jojops1_MainActivity_nativeSetAllCheats(JNIEnv*, jobject, jboolean enabled) {
+Java_com_jojo_ps1_MainActivity_nativeSetAllCheats(JNIEnv*, jobject, jboolean enabled) {
     g_cheats.setAllCheats(enabled == JNI_TRUE);
     g_cheatsDirty.store(true);
 }
 
 JNIEXPORT jboolean JNICALL
-Java_com_dtoucher_jojops1_MainActivity_nativeImportChtFile(JNIEnv* env, jobject, jstring jPath) {
+Java_com_jojo_ps1_MainActivity_nativeImportChtFile(JNIEnv* env, jobject, jstring jPath) {
     if (!jPath) return JNI_FALSE;
     const char* raw = env->GetStringUTFChars(jPath, nullptr);
     bool ok = g_cheats.importExternalCHT(raw);
