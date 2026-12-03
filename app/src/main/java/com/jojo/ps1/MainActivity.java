@@ -2,12 +2,15 @@ package com.jojo.ps1;
 
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ActivityInfo;
 import android.graphics.Color;
 import android.net.Uri;
 import android.opengl.GLSurfaceView;
+import android.os.Build;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.view.View;
+import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -41,11 +44,19 @@ public class MainActivity extends AppCompatActivity {
     public native void nativeOnDrawFrame();
     public native boolean nativeSaveState();
     public native boolean nativeLoadState();
+    public native void nativeFlushSaves();
     public native void nativeStop();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            WindowManager.LayoutParams lp = getWindow().getAttributes();
+            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            getWindow().setAttributes(lp);
+        }
         enableFullScreen();
         prefs = getSharedPreferences("jojo_launcher", MODE_PRIVATE);
 
@@ -91,14 +102,18 @@ public class MainActivity extends AppCompatActivity {
 
     private void checkAndInitStorage() {
         if (!SaveStorageManager.hasStoragePermission(this)) {
-            tvStatus.setText("Status: Membutuhkan izin akses file perangkat untuk membuat folder save otomatis...");
+            if (tvStatus != null) {
+                tvStatus.setText("Status: Membutuhkan izin akses file perangkat untuk membuat folder save otomatis...");
+            }
             SaveStorageManager.requestStoragePermission(this);
         } else {
             try {
                 saveBaseDir = SaveStorageManager.initSaveDirectories();
                 updateLauncherStatus();
             } catch (Exception e) {
-                tvStatus.setText("Error folder save: " + e.getMessage());
+                if (tvStatus != null) {
+                    tvStatus.setText("Error folder save: " + e.getMessage());
+                }
             }
         }
     }
@@ -119,7 +134,7 @@ public class MainActivity extends AppCompatActivity {
         root.setPadding(48, 32, 48, 32);
 
         TextView title = new TextView(this);
-        title.setText("JOJO'S BIZARRE ADVENTURE PS1 — ARM64 NATIVE");
+        title.setText("JOJO'S BIZARRE ADVENTURE PS1 — ARM64 DYNAREC");
         title.setTextColor(Color.parseColor("#00E5FF"));
         title.setTextSize(20f);
         title.setGravity(Gravity.CENTER);
@@ -127,9 +142,9 @@ public class MainActivity extends AppCompatActivity {
 
         tvStatus = new TextView(this);
         tvStatus.setTextColor(Color.LTGRAY);
-        tvStatus.setTextSize(14f);
+        tvStatus.setTextSize(13f);
         tvStatus.setGravity(Gravity.CENTER);
-        tvStatus.setPadding(0, 20, 0, 32);
+        tvStatus.setPadding(0, 16, 0, 28);
         root.addView(tvStatus);
 
         Button btnImport = new Button(this);
@@ -147,15 +162,20 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void updateLauncherStatus() {
+        if (tvStatus == null || btnPlay == null) return;
         String savedRom = prefs.getString("rom_path", null);
         boolean romExists = savedRom != null && new File(savedRom).exists();
         String savePathText = (saveBaseDir != null) ? saveBaseDir.getAbsolutePath() + "/saves/" : "-";
+        String biosName = SaveStorageManager.getDetectedBiosName(saveBaseDir);
+        String biosStatus = (biosName != null)
+                ? "BIOS Aktif: " + biosName
+                : "BIOS: HLE Bawaan (Taruh scph1001.bin di /JoJoPS1/bios/ untuk efek VS penuh)";
 
         if (romExists) {
-            tvStatus.setText("Folder Save Aktif: " + savePathText + "\nROM Terpasang: " + new File(savedRom).getName());
+            tvStatus.setText("Folder Save: " + savePathText + "\n" + biosStatus + "\nROM Terpasang: " + new File(savedRom).getName());
             btnPlay.setEnabled(true);
         } else {
-            tvStatus.setText("Folder Save Aktif: " + savePathText + "\nBelum ada ROM di-import. Silakan klik tombol Import di bawah.");
+            tvStatus.setText("Folder Save: " + savePathText + "\n" + biosStatus + "\nBelum ada ROM di-import.");
             btnPlay.setEnabled(false);
         }
     }
@@ -178,14 +198,20 @@ public class MainActivity extends AppCompatActivity {
             checkAndInitStorage();
         } else if (requestCode == REQ_IMPORT_ROM && resultCode == RESULT_OK && data != null && data.getData() != null) {
             Uri uri = data.getData();
-            tvStatus.setText("Sedang meng-import file game ke penyimpanan aplikasi...");
+            if (tvStatus != null) {
+                tvStatus.setText("Sedang meng-import file game ke penyimpanan aplikasi...");
+            }
             new Thread(() -> {
                 try {
                     File imported = GameImporter.importRom(this, uri);
                     prefs.edit().putString("rom_path", imported.getAbsolutePath()).apply();
                     runOnUiThread(this::updateLauncherStatus);
                 } catch (Exception e) {
-                    runOnUiThread(() -> tvStatus.setText("Gagal import: " + e.getMessage()));
+                    runOnUiThread(() -> {
+                        if (tvStatus != null) {
+                            tvStatus.setText("Gagal import: " + e.getMessage());
+                        }
+                    });
                 }
             }).start();
         }
@@ -277,11 +303,17 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (!inGameScreen && saveBaseDir == null && SaveStorageManager.hasStoragePermission(this)) {
+            checkAndInitStorage();
+        }
         if (glView != null) glView.onResume();
     }
 
     @Override
     protected void onPause() {
+        if (inGameScreen) {
+            nativeFlushSaves();
+        }
         if (glView != null) glView.onPause();
         super.onPause();
     }

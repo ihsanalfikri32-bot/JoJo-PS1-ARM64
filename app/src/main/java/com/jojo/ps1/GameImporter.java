@@ -4,69 +4,120 @@ import android.content.Context;
 import android.database.Cursor;
 import android.net.Uri;
 import android.provider.OpenableColumns;
-import java.io.*;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.Locale;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 public class GameImporter {
+
     public static File importRom(Context context, Uri uri) throws IOException {
-        File gameDir = new File(context.getFilesDir(), "jojo_rom");
-        if (gameDir.exists()) {
-            File[] oldFiles = gameDir.listFiles();
-            if (oldFiles != null) {
-                for (File f : oldFiles) f.delete();
-            }
-        } else {
-            gameDir.mkdirs();
+        File romDir = new File(context.getFilesDir(), "roms");
+        if (!romDir.exists() && !romDir.mkdirs()) {
+            throw new IOException("Gagal membuat direktori internal ROM.");
         }
 
-        String fileName = getFileName(context, uri).toLowerCase();
-        InputStream in = context.getContentResolver().openInputStream(uri);
-        if (in == null) throw new IOException("Gagal membaca file game.");
+        String fileName = queryFileName(context, uri);
+        if (fileName == null || fileName.trim().isEmpty()) {
+            fileName = "jojo_ps1_game.bin";
+        }
+        fileName = fileName.replaceAll("[^a-zA-Z0-9._-]", "_");
+        String lower = fileName.toLowerCase(Locale.ROOT);
 
-        if (fileName.endsWith(".zip")) {
-            File targetRom = null;
-            try (ZipInputStream zis = new ZipInputStream(new BufferedInputStream(in))) {
-                ZipEntry entry;
-                byte[] buffer = new byte[8192];
-                while ((entry = zis.getNextEntry()) != null) {
-                    if (entry.isDirectory()) continue;
-                    String entryName = new File(entry.getName()).getName();
-                    File outFile = new File(gameDir, entryName);
-                    try (FileOutputStream fos = new FileOutputStream(outFile)) {
-                        int len;
-                        while ((len = zis.read(buffer)) > 0) fos.write(buffer, 0, len);
+        // Bersihkan file lama di folder roms agar penyimpanan tidak penuh
+        File[] oldFiles = romDir.listFiles();
+        if (oldFiles != null) {
+            for (File f : oldFiles) {
+                if (f.isFile()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    f.delete();
+                }
+            }
+        }
+
+        if (lower.endsWith(".zip")) {
+            return extractZipRom(context, uri, romDir);
+        }
+
+        File destFile = new File(romDir, fileName);
+        try (InputStream in = context.getContentResolver().openInputStream(uri);
+             FileOutputStream out = new FileOutputStream(destFile)) {
+            if (in == null) {
+                throw new IOException("Tidak dapat membaca file ROM yang dipilih.");
+            }
+            byte[] buf = new byte[65536];
+            int len;
+            while ((len = in.read(buf)) > 0) {
+                out.write(buf, 0, len);
+            }
+        }
+        return destFile;
+    }
+
+    private static File extractZipRom(Context context, Uri uri, File romDir) throws IOException {
+        File cueTarget = null;
+        File chdOrPbpTarget = null;
+        File binOrIsoTarget = null;
+
+        try (InputStream rawIn = context.getContentResolver().openInputStream(uri);
+             ZipInputStream zis = new ZipInputStream(rawIn)) {
+            if (rawIn == null) {
+                throw new IOException("Tidak dapat membuka arsip ZIP.");
+            }
+            byte[] buf = new byte[65536];
+            ZipEntry entry;
+            while ((entry = zis.getNextEntry()) != null) {
+                if (entry.isDirectory()) continue;
+                String baseName = new File(entry.getName()).getName();
+                if (baseName.isEmpty()) continue;
+
+                File outFile = new File(romDir, baseName);
+                try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                    int len;
+                    while ((len = zis.read(buf)) > 0) {
+                        fos.write(buf, 0, len);
                     }
-                    String lower = entryName.toLowerCase();
-                    if (lower.endsWith(".cue") || lower.endsWith(".chd") || lower.endsWith(".pbp")) {
-                        targetRom = outFile;
-                    } else if (targetRom == null && lower.endsWith(".bin")) {
-                        targetRom = outFile;
+                }
+                zis.closeEntry();
+
+                String ext = baseName.toLowerCase(Locale.ROOT);
+                if (ext.endsWith(".cue")) {
+                    cueTarget = outFile;
+                } else if (ext.endsWith(".chd") || ext.endsWith(".pbp")) {
+                    chdOrPbpTarget = outFile;
+                } else if (ext.endsWith(".bin") || ext.endsWith(".iso") || ext.endsWith(".img")) {
+                    if (binOrIsoTarget == null || outFile.length() > binOrIsoTarget.length()) {
+                        binOrIsoTarget = outFile;
                     }
                 }
             }
-            if (targetRom == null) throw new IOException("ROM PS1 tidak ditemukan di dalam ZIP.");
-            return targetRom;
         }
 
-        File outFile = new File(gameDir, fileName);
-        try (OutputStream out = new FileOutputStream(outFile)) {
-            byte[] buffer = new byte[8192];
-            int len;
-            while ((len = in.read(buffer)) > 0) out.write(buffer, 0, len);
-        } finally {
-            in.close();
-        }
-        return outFile;
+        if (cueTarget != null) return cueTarget;
+        if (chdOrPbpTarget != null) return chdOrPbpTarget;
+        if (binOrIsoTarget != null) return binOrIsoTarget;
+        throw new IOException("File ZIP tidak berisi ROM PS1 (.chd / .cue / .bin / .pbp / .iso).");
     }
 
-    private static String getFileName(Context context, Uri uri) {
-        try (Cursor cursor = context.getContentResolver().query(uri, null, null, null, null)) {
-            if (cursor != null && cursor.moveToFirst()) {
-                int idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
-                if (idx >= 0) return cursor.getString(idx);
+    private static String queryFileName(Context context, Uri uri) {
+        if ("content".equals(uri.getScheme())) {
+            try (Cursor cursor = context.getContentResolver().query(uri, null, null, null, null)) {
+                if (cursor != null && cursor.moveToFirst()) {
+                    int idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                    if (idx >= 0) {
+                        return cursor.getString(idx);
+                    }
+                }
             }
         }
-        return "jojo_ps1.chd";
+        String path = uri.getPath();
+        if (path != null) {
+            int cut = path.lastIndexOf('/');
+            if (cut != -1) return path.substring(cut + 1);
+        }
+        return null;
     }
 }
