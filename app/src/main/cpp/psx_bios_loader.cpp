@@ -1,5 +1,7 @@
 #include "psx_bios_loader.h"
 #include <cstring>
+#include <fstream>
+#include <sys/stat.h>
 
 #if defined(__ANDROID__)
 #include <android/log.h>
@@ -24,26 +26,60 @@
 static_assert(PSX_EMBEDDED_BIOS_SIZE == psx::bios::kBiosSize,
               "Ukuran PSX_EMBEDDED_BIOS harus tepat 524288 bytes (512 KB).");
 
+namespace {
+
+bool WriteBiosFileIfNeeded(const std::string& filePath, const uint8_t* data, size_t size) noexcept {
+    struct stat st{};
+    if (stat(filePath.c_str(), &st) == 0 && static_cast<size_t>(st.st_size) == size) {
+        return true;
+    }
+
+    std::ofstream out(filePath, std::ios::binary | std::ios::trunc);
+    if (!out.is_open()) {
+        BIOS_LOGE("Gagal membuka tujuan BIOS: %s", filePath.c_str());
+        return false;
+    }
+    out.write(reinterpret_cast<const char*>(data), static_cast<std::streamsize>(size));
+    out.flush();
+    return out.good();
+}
+
+} // namespace
+
 namespace psx::bios {
 
 bool LoadEmbeddedBiosToBuffer(uint8_t* destBuffer, size_t destCapacity) noexcept {
-    if (destBuffer == nullptr) {
-        BIOS_LOGE("LoadEmbeddedBiosToBuffer gagal: destBuffer bernilai nullptr.");
+    if (destBuffer == nullptr || destCapacity < kBiosSize) {
+        BIOS_LOGE("LoadEmbeddedBiosToBuffer gagal: buffer tidak valid.");
         return false;
     }
-    if (destCapacity < kBiosSize) {
-        BIOS_LOGE("LoadEmbeddedBiosToBuffer gagal: kapasitas buffer (%zu) kurang dari %zu bytes.",
-                  destCapacity, kBiosSize);
-        return false;
-    }
-
     std::memcpy(destBuffer, PSX_EMBEDDED_BIOS, kBiosSize);
-    BIOS_LOGI("Embedded BIOS SCPH1001 berhasil dimuat ke RAM (%zu bytes).", kBiosSize);
     return true;
 }
 
 const uint8_t* GetEmbeddedBiosData() noexcept {
     return PSX_EMBEDDED_BIOS;
+}
+
+bool EnsureEmbeddedBiosInstalledToDir(const std::string& systemDir) noexcept {
+    if (systemDir.empty()) {
+        BIOS_LOGE("EnsureEmbeddedBiosInstalledToDir gagal: systemDir kosong.");
+        return false;
+    }
+
+    mkdir(systemDir.c_str(), 0755);
+
+    const std::string lowerPath = systemDir + "/scph1001.bin";
+    const std::string upperPath = systemDir + "/SCPH1001.BIN";
+
+    const bool okLower = WriteBiosFileIfNeeded(lowerPath, PSX_EMBEDDED_BIOS, kBiosSize);
+    const bool okUpper = WriteBiosFileIfNeeded(upperPath, PSX_EMBEDDED_BIOS, kBiosSize);
+
+    if (okLower || okUpper) {
+        BIOS_LOGI("BIOS tertanam SCPH1001.BIN siap di: %s", systemDir.c_str());
+        return true;
+    }
+    return false;
 }
 
 } // namespace psx::bios

@@ -1,51 +1,304 @@
 #include <jni.h>
 #include <android/log.h>
+#include <dlfcn.h>
+#include <algorithm>
 #include <atomic>
-#include <cctype>
+#include <cstdarg>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <mutex>
 #include <string>
-#include <vector>
+#include <sys/stat.h>
+#include "libretro_minimal.h"
+#include "psx_audio.h"
 #include "psx_bios_loader.h"
 #include "psx_renderer.h"
 
-#define LOG_TAG "PSX_NATIVE_BRIDGE"
+#define LOG_TAG "PSX_LIBRETRO_HOST"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
+#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 
 namespace {
 
+struct LibretroCoreApi {
+    void* handle = nullptr;
+    unsigned (*retro_api_version)(void) = nullptr;
+    void (*retro_init)(void) = nullptr;
+    void (*retro_deinit)(void) = nullptr;
+    void (*retro_set_environment)(retro_environment_t) = nullptr;
+    void (*retro_set_video_refresh)(retro_video_refresh_t) = nullptr;
+    void (*retro_set_audio_sample)(retro_audio_sample_t) = nullptr;
+    void (*retro_set_audio_sample_batch)(retro_audio_sample_batch_t) = nullptr;
+    void (*retro_set_input_poll)(retro_input_poll_t) = nullptr;
+    void (*retro_set_input_state)(retro_input_state_t) = nullptr;
+    void (*retro_set_controller_port_device)(unsigned, unsigned) = nullptr;
+    void (*retro_reset)(void) = nullptr;
+    void (*retro_run)(void) = nullptr;
+    bool (*retro_load_game)(const struct retro_game_info*) = nullptr;
+    void (*retro_unload_game)(void) = nullptr;
+    void (*retro_get_system_av_info)(struct retro_system_av_info*) = nullptr;
+};
+
 std::mutex g_coreMutex;
-bool g_biosReady = false;
+LibretroCoreApi g_core;
+bool g_coreInitialized = false;
+bool g_gameRunning = false;
+
+std::string g_systemDir;
+std::string g_saveDir;
 std::string g_loadedRomPath;
 std::string g_loadedRomTitle;
-std::string g_loadedDiscSerial;
-uint64_t g_loadedRomBytes = 0;
-std::atomic<uint16_t> g_padStateMask{0};
 
-// Buffer RAM BIOS 512 KB (terpetakan ke wilayah fisik 0x1FC00000 / KSEG1 0xBFC00000 di core PS1)
-alignas(16) uint8_t g_psxBiosRam[psx::bios::kBiosSize] = {0};
+std::atomic<uint16_t> g_padMask{0};
+std::atomic<int16_t> g_analogX{0};
+std::atomic<int16_t> g_analogY{0};
+std::atomic<int> g_analogMode{2};
+std::atomic<int> g_frameSkip{0};
 
-bool EnsureBiosInitializedLocked() noexcept {
-    if (g_biosReady) {
+void CoreLogCallback(enum retro_log_level level, const char* fmt, ...) {
+    char buf[512];
+    va_list args;
+    va_start(args, fmt);
+    std::vsnprintf(buf, sizeof(buf), fmt, args);
+    va_end(args);
+
+    if (level == RETRO_LOG_ERROR) {
+        LOGE("[CORE] %s", buf);
+    } else if (level == RETRO_LOG_WARN) {
+        LOGW("[CORE] %s", buf);
+    } else {
+        LOGI("[CORE] %s", buf);
+    }
+}
+
+bool CoreEnvironmentCallback(unsigned cmd, void* data) {
+    switch (cmd) {
+        case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY: {
+            if (data != nullptr) {
+                *static_cast<const char**>(data) = g_systemDir.c_str();
+                return true;
+            }
+            return false;
+        }
+        case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
+        case RETRO_ENVIRONMENT_GET_CORE_ASSETS_DIRECTORY: {
+            if (data != nullptr) {
+                *static_cast<const char**>(data) = g_saveDir.c_str();
+                return true;
+            }
+            return false;
+        }
+        case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT: {
+            if (data != nullptr) {
+                const auto fmt = *static_cast<const enum retro_pixel_format*>(data);
+                psx::render::SetPixelFormat(fmt);
+                LOGI("Core memilih pixel format: %d", static_cast<int>(fmt));
+                return true;
+            }
+            return false;
+        }
+        case RETRO_ENVIRONMENT_GET_LOG_INTERFACE: {
+            if (data != nullptr) {
+                static_cast<struct retro_log_callback*>(data)->log = CoreLogCallback;
+                return true;
+            }
+            return false;
+        }
+        case RETRO_ENVIRONMENT_GET_CAN_DUPE: {
+            if (data != nullptr) {
+                *static_cast<bool*>(data) = true;
+                return true;
+            }
+            return false;
+        }
+        case RETRO_ENVIRONMENT_GET_OVERSCAN: {
+            if (data != nullptr) {
+                *static_cast<bool*>(data) = false;
+                return true;
+            }
+            return false;
+        }
+        case RETRO_ENVIRONMENT_GET_VARIABLE: {
+            if (data == nullptr) return false;
+            auto* var = static_cast<struct retro_variable*>(data);
+            if (var->key == nullptr) return false;
+
+            const std::string key(var->key);
+            if (key == "pcsx_rearmed_bios") {
+                var->value = "auto";
+                return true;
+            }
+            if (key == "pcsx_rearmed_pad1type") {
+                const int mode = g_analogMode.load(std::memory_order_relaxed);
+                var->value = (mode == 0) ? "default" : "analog";
+                return true;
+            }
+            if (key == "pcsx_rearmed_frameskip") {
+                static char skipStr[8];
+                std::snprintf(skipStr, sizeof(skipStr), "%d", g_frameSkip.load(std::memory_order_relaxed));
+                var->value = skipStr;
+                return true;
+            }
+            if (key == "pcsx_rearmed_drc") {
+                var->value = "enabled";
+                return true;
+            }
+            return false;
+        }
+        case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE: {
+            if (data != nullptr) {
+                *static_cast<bool*>(data) = false;
+                return true;
+            }
+            return false;
+        }
+        case RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO: {
+            if (data != nullptr) {
+                const auto* info = static_cast<const struct retro_system_av_info*>(data);
+                const int sr = static_cast<int>(info->timing.sample_rate);
+                if (sr > 0) {
+                    psx::audio::InitAudio(sr);
+                }
+                return true;
+            }
+            return false;
+        }
+        case RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS:
+        case RETRO_ENVIRONMENT_SET_VARIABLES:
+        case RETRO_ENVIRONMENT_SET_CORE_OPTIONS:
+        case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL:
+        case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2:
+        case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL:
+        case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY:
+        case RETRO_ENVIRONMENT_SET_PERFORMANCE_LEVEL:
+        case RETRO_ENVIRONMENT_SET_SERIALIZATION_QUIRKS:
+        case RETRO_ENVIRONMENT_SET_MEMORY_MAPS:
+        case RETRO_ENVIRONMENT_SET_CONTROLLER_INFO:
+        case RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS:
+        case RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE:
+        case RETRO_ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE:
+        case RETRO_ENVIRONMENT_SET_GEOMETRY:
+            return true;
+        default:
+            return false;
+    }
+}
+
+void CoreVideoRefreshCallback(const void* data, unsigned width, unsigned height, size_t pitch) {
+    if (data != nullptr) {
+        psx::render::SubmitCoreFrame(data, width, height, pitch);
+    }
+}
+
+void CoreAudioSampleCallback(int16_t left, int16_t right) {
+    const int16_t pair[2] = {left, right};
+    psx::audio::PushStereoFrames(pair, 1);
+}
+
+size_t CoreAudioSampleBatchCallback(const int16_t* data, size_t frames) {
+    psx::audio::PushStereoFrames(data, frames);
+    return frames;
+}
+
+void CoreInputPollCallback(void) {}
+
+int16_t CoreInputStateCallback(unsigned port, unsigned device, unsigned index, unsigned id) {
+    if (port != 0) return 0;
+
+    const uint16_t mask = g_padMask.load(std::memory_order_relaxed);
+    const int mode = g_analogMode.load(std::memory_order_relaxed);
+
+    if (device == RETRO_DEVICE_ANALOG) {
+        if (index == RETRO_DEVICE_INDEX_ANALOG_LEFT && mode != 0) {
+            if (id == RETRO_DEVICE_ID_ANALOG_X) return g_analogX.load(std::memory_order_relaxed);
+            if (id == RETRO_DEVICE_ID_ANALOG_Y) return g_analogY.load(std::memory_order_relaxed);
+        }
+        return 0;
+    }
+
+    if (device == RETRO_DEVICE_JOYPAD) {
+        switch (id) {
+            case RETRO_DEVICE_ID_JOYPAD_B:      return (mask & psx::render::PAD_CROSS) ? 1 : 0;
+            case RETRO_DEVICE_ID_JOYPAD_A:      return (mask & psx::render::PAD_CIRCLE) ? 1 : 0;
+            case RETRO_DEVICE_ID_JOYPAD_Y:      return (mask & psx::render::PAD_SQUARE) ? 1 : 0;
+            case RETRO_DEVICE_ID_JOYPAD_X:      return (mask & psx::render::PAD_TRIANGLE) ? 1 : 0;
+            case RETRO_DEVICE_ID_JOYPAD_L:      return (mask & psx::render::PAD_L1) ? 1 : 0;
+            case RETRO_DEVICE_ID_JOYPAD_R:      return (mask & psx::render::PAD_R1) ? 1 : 0;
+            case RETRO_DEVICE_ID_JOYPAD_L2:     return (mask & psx::render::PAD_L2) ? 1 : 0;
+            case RETRO_DEVICE_ID_JOYPAD_R2:     return (mask & psx::render::PAD_R2) ? 1 : 0;
+            case RETRO_DEVICE_ID_JOYPAD_SELECT: return (mask & psx::render::PAD_SELECT) ? 1 : 0;
+            case RETRO_DEVICE_ID_JOYPAD_START:  return (mask & psx::render::PAD_START) ? 1 : 0;
+            case RETRO_DEVICE_ID_JOYPAD_L3:     return (mask & psx::render::PAD_L3) ? 1 : 0;
+            case RETRO_DEVICE_ID_JOYPAD_R3:     return (mask & psx::render::PAD_R3) ? 1 : 0;
+            case RETRO_DEVICE_ID_JOYPAD_UP:     return (mask & psx::render::PAD_UP) ? 1 : 0;
+            case RETRO_DEVICE_ID_JOYPAD_DOWN:   return (mask & psx::render::PAD_DOWN) ? 1 : 0;
+            case RETRO_DEVICE_ID_JOYPAD_LEFT:   return (mask & psx::render::PAD_LEFT) ? 1 : 0;
+            case RETRO_DEVICE_ID_JOYPAD_RIGHT:  return (mask & psx::render::PAD_RIGHT) ? 1 : 0;
+            default: return 0;
+        }
+    }
+
+    return 0;
+}
+
+template <typename T>
+bool LoadSymbol(void* handle, const char* name, T& outFn) {
+    outFn = reinterpret_cast<T>(dlsym(handle, name));
+    if (outFn == nullptr) {
+        LOGE("Simbol Libretro tidak ditemukan: %s", name);
+        return false;
+    }
+    return true;
+}
+
+bool LoadLibretroCoreLocked() {
+    if (g_core.handle != nullptr) {
         return true;
     }
-    if (!psx::bios::LoadEmbeddedBiosToBuffer(g_psxBiosRam, sizeof(g_psxBiosRam))) {
-        LOGE("Inisialisasi BIOS tertanam gagal.");
+
+    void* handle = dlopen("libpcsx_rearmed.so", RTLD_LAZY | RTLD_LOCAL);
+    if (handle == nullptr) {
+        LOGE("Gagal memuat libpcsx_rearmed.so: %s", dlerror());
         return false;
     }
 
-    // =========================================================================
-    // [INTEGRASI CORE PS1 KAMU - TAHAP 1: MOUNT BIOS]
-    // Teruskan pointer `g_psxBiosRam` (524288 bytes) ke CPU/MMU core PS1 kamu:
-    //   psx_core_set_bios_memory(g_psxBiosRam, psx::bios::kBiosSize);
-    //   psx_core_reset();
-    // =========================================================================
+    LibretroCoreApi api;
+    api.handle = handle;
+    const bool ok =
+        LoadSymbol(handle, "retro_api_version", api.retro_api_version) &&
+        LoadSymbol(handle, "retro_init", api.retro_init) &&
+        LoadSymbol(handle, "retro_deinit", api.retro_deinit) &&
+        LoadSymbol(handle, "retro_set_environment", api.retro_set_environment) &&
+        LoadSymbol(handle, "retro_set_video_refresh", api.retro_set_video_refresh) &&
+        LoadSymbol(handle, "retro_set_audio_sample", api.retro_set_audio_sample) &&
+        LoadSymbol(handle, "retro_set_audio_sample_batch", api.retro_set_audio_sample_batch) &&
+        LoadSymbol(handle, "retro_set_input_poll", api.retro_set_input_poll) &&
+        LoadSymbol(handle, "retro_set_input_state", api.retro_set_input_state) &&
+        LoadSymbol(handle, "retro_set_controller_port_device", api.retro_set_controller_port_device) &&
+        LoadSymbol(handle, "retro_reset", api.retro_reset) &&
+        LoadSymbol(handle, "retro_run", api.retro_run) &&
+        LoadSymbol(handle, "retro_load_game", api.retro_load_game) &&
+        LoadSymbol(handle, "retro_unload_game", api.retro_unload_game) &&
+        LoadSymbol(handle, "retro_get_system_av_info", api.retro_get_system_av_info);
 
-    g_biosReady = true;
-    LOGI("Core PS1 siap dengan BIOS tertanam (tanpa file BIOS eksternal).");
+    if (!ok) {
+        dlclose(handle);
+        return false;
+    }
+
+    g_core = api;
+    g_core.retro_set_environment(CoreEnvironmentCallback);
+    g_core.retro_set_video_refresh(CoreVideoRefreshCallback);
+    g_core.retro_set_audio_sample(CoreAudioSampleCallback);
+    g_core.retro_set_audio_sample_batch(CoreAudioSampleBatchCallback);
+    g_core.retro_set_input_poll(CoreInputPollCallback);
+    g_core.retro_set_input_state(CoreInputStateCallback);
+    g_core.retro_init();
+
+    LOGI("Core PS1 libpcsx_rearmed.so berhasil dimuat (API v%u).", g_core.retro_api_version());
     return true;
 }
 
@@ -54,83 +307,47 @@ std::string ExtractFileNameOnly(const std::string& path) {
     return (pos == std::string::npos) ? path : path.substr(pos + 1);
 }
 
-// Mendeteksi Serial Game PS1 (contoh: SLUS-01060 / SLPS-02236) dari header CD-ROM BIN/ISO
-std::string ProbePsxDiscSerial(std::ifstream& file, uint64_t fileSize) {
-    const size_t scanBytes = static_cast<size_t>(std::min<uint64_t>(fileSize, 512 * 1024));
-    if (scanBytes < 64) return "";
-
-    std::vector<char> buf(scanBytes);
-    file.seekg(0, std::ios::beg);
-    if (!file.read(buf.data(), static_cast<std::streamsize>(scanBytes))) {
-        return "";
-    }
-
-    const char* prefixes[] = {"SLUS_", "SLPS_", "SLPM_", "SCUS_", "SCES_", "SLES_", "SCPS_"};
-    for (size_t i = 0; i + 11 < scanBytes; ++i) {
-        for (const char* pfx : prefixes) {
-            if (std::memcmp(&buf[i], pfx, 5) == 0 &&
-                std::isdigit(static_cast<unsigned char>(buf[i + 5])) &&
-                std::isdigit(static_cast<unsigned char>(buf[i + 6])) &&
-                std::isdigit(static_cast<unsigned char>(buf[i + 7])) &&
-                buf[i + 8] == '.' &&
-                std::isdigit(static_cast<unsigned char>(buf[i + 9])) &&
-                std::isdigit(static_cast<unsigned char>(buf[i + 10]))) {
-                std::string id;
-                id.append(pfx, 4);
-                id.push_back('-');
-                id.append(&buf[i + 5], 3);
-                id.append(&buf[i + 9], 2);
-                return id;
-            }
-        }
-    }
-    return "";
-}
-
-bool ValidateAndInspectRom(const std::string& path, uint64_t& outSize, std::string& outSerial) {
-    std::ifstream file(path, std::ios::binary | std::ios::ate);
-    if (!file.is_open()) {
-        LOGE("Gagal membuka file ROM di path: %s", path.c_str());
-        return false;
-    }
-    const std::streampos endPos = file.tellg();
-    if (endPos <= 0) {
-        LOGE("File ROM kosong atau tidak valid: %s", path.c_str());
-        return false;
-    }
-    outSize = static_cast<uint64_t>(endPos);
-    outSerial = ProbePsxDiscSerial(file, outSize);
-    return true;
-}
-
 } // namespace
-
-extern "C" const uint8_t* psx_get_embedded_bios_ptr(void) {
-    std::lock_guard<std::mutex> lock(g_coreMutex);
-    if (!EnsureBiosInitializedLocked()) {
-        return nullptr;
-    }
-    return g_psxBiosRam;
-}
-
-extern "C" uint16_t psx_get_pad_mask(void) {
-    return g_padStateMask.load(std::memory_order_relaxed);
-}
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_jojo_psx_NativeCore_nativeInitCore(
-        JNIEnv* /* env */,
-        jobject /* thiz */) {
-    std::lock_guard<std::mutex> lock(g_coreMutex);
-    return EnsureBiosInitializedLocked() ? JNI_TRUE : JNI_FALSE;
-}
+        JNIEnv* env,
+        jobject /* thiz */,
+        jstring jSystemDir,
+        jstring jSaveDir) {
+    if (jSystemDir == nullptr || jSaveDir == nullptr) {
+        return JNI_FALSE;
+    }
 
-extern "C" JNIEXPORT jboolean JNICALL
-Java_com_jojo_psx_NativeCore_nativeIsBiosReady(
-        JNIEnv* /* env */,
-        jobject /* thiz */) {
+    const char* rawSys = env->GetStringUTFChars(jSystemDir, nullptr);
+    const char* rawSave = env->GetStringUTFChars(jSaveDir, nullptr);
+    if (rawSys == nullptr || rawSave == nullptr) {
+        if (rawSys) env->ReleaseStringUTFChars(jSystemDir, rawSys);
+        if (rawSave) env->ReleaseStringUTFChars(jSaveDir, rawSave);
+        return JNI_FALSE;
+    }
+
+    std::string sysPath(rawSys);
+    std::string savePath(rawSave);
+    env->ReleaseStringUTFChars(jSystemDir, rawSys);
+    env->ReleaseStringUTFChars(jSaveDir, rawSave);
+
     std::lock_guard<std::mutex> lock(g_coreMutex);
-    return EnsureBiosInitializedLocked() ? JNI_TRUE : JNI_FALSE;
+    g_systemDir = sysPath;
+    g_saveDir = savePath;
+    mkdir(g_saveDir.c_str(), 0755);
+
+    if (!psx::bios::EnsureEmbeddedBiosInstalledToDir(g_systemDir)) {
+        LOGE("Gagal menyiapkan BIOS tertanam SCPH1001.BIN.");
+        return JNI_FALSE;
+    }
+
+    if (!LoadLibretroCoreLocked()) {
+        return JNI_FALSE;
+    }
+
+    g_coreInitialized = true;
+    return JNI_TRUE;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -138,63 +355,103 @@ Java_com_jojo_psx_NativeCore_nativeLoadGame(
         JNIEnv* env,
         jobject /* thiz */,
         jstring jRomPath) {
-    if (jRomPath == nullptr) {
-        LOGE("nativeLoadGame gagal: jRomPath null.");
-        return JNI_FALSE;
-    }
+    if (jRomPath == nullptr) return JNI_FALSE;
 
     const char* rawPath = env->GetStringUTFChars(jRomPath, nullptr);
-    if (rawPath == nullptr) {
-        LOGE("nativeLoadGame gagal: GetStringUTFChars mengembalikan nullptr.");
-        return JNI_FALSE;
-    }
+    if (rawPath == nullptr) return JNI_FALSE;
     std::string romPath(rawPath);
     env->ReleaseStringUTFChars(jRomPath, rawPath);
 
     std::lock_guard<std::mutex> lock(g_coreMutex);
-
-    if (!EnsureBiosInitializedLocked()) {
+    if (!g_coreInitialized && !LoadLibretroCoreLocked()) {
         return JNI_FALSE;
     }
 
-    uint64_t romSize = 0;
-    std::string discSerial;
-    if (!ValidateAndInspectRom(romPath, romSize, discSerial)) {
+    if (g_gameRunning && g_loadedRomPath == romPath) {
+        return JNI_TRUE;
+    }
+
+    if (g_gameRunning && g_core.retro_unload_game != nullptr) {
+        g_core.retro_unload_game();
+        g_gameRunning = false;
+    }
+
+    struct retro_game_info info{};
+    info.path = romPath.c_str();
+    info.data = nullptr;
+    info.size = 0;
+    info.meta = nullptr;
+
+    if (!g_core.retro_load_game(&info)) {
+        LOGE("retro_load_game gagal untuk ROM: %s", romPath.c_str());
         return JNI_FALSE;
     }
+
+    const int mode = g_analogMode.load(std::memory_order_relaxed);
+    g_core.retro_set_controller_port_device(
+        0, (mode == 0) ? RETRO_DEVICE_JOYPAD : RETRO_DEVICE_ANALOG);
+
+    struct retro_system_av_info avInfo{};
+    g_core.retro_get_system_av_info(&avInfo);
+    const int sampleRate = static_cast<int>(avInfo.timing.sample_rate);
+    psx::audio::InitAudio(sampleRate > 0 ? sampleRate : 44100);
 
     g_loadedRomPath = romPath;
     g_loadedRomTitle = ExtractFileNameOnly(romPath);
-    g_loadedDiscSerial = discSerial;
-    g_loadedRomBytes = romSize;
+    g_gameRunning = true;
 
-    LOGI("Memuat ROM game: %s | Serial: %s (%llu bytes)",
+    LOGI("Game PS1 berhasil dijalankan: %s (FPS=%.2f, Audio=%d Hz)",
          g_loadedRomTitle.c_str(),
-         g_loadedDiscSerial.empty() ? "UNKNOWN" : g_loadedDiscSerial.c_str(),
-         static_cast<unsigned long long>(romSize));
-
-    // =========================================================================
-    // [INTEGRASI CORE PS1 KAMU - TAHAP 2: LOAD DISC / CD-ROM]
-    // Panggil fungsi pemuat ROM core PS1 kamu menggunakan `g_loadedRomPath.c_str()`
-    // =========================================================================
-
+         avInfo.timing.fps,
+         sampleRate);
     return JNI_TRUE;
 }
 
-extern "C" JNIEXPORT jstring JNICALL
-Java_com_jojo_psx_NativeCore_nativeGetLoadedGameTitle(
-        JNIEnv* env,
+extern "C" JNIEXPORT void JNICALL
+Java_com_jojo_psx_NativeCore_nativeResetGame(
+        JNIEnv* /* env */,
         jobject /* thiz */) {
     std::lock_guard<std::mutex> lock(g_coreMutex);
-    return env->NewStringUTF(g_loadedRomTitle.c_str());
+    if (g_gameRunning && g_core.retro_reset != nullptr) {
+        g_core.retro_reset();
+        LOGI("Core PS1 di-reset.");
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_com_jojo_psx_NativeCore_nativeSetPadState(
+Java_com_jojo_psx_NativeCore_nativeApplySettings(
         JNIEnv* /* env */,
         jobject /* thiz */,
-        jint padMask) {
-    g_padStateMask.store(static_cast<uint16_t>(padMask & 0xFFFF), std::memory_order_relaxed);
+        jboolean widescreenStretch,
+        jboolean bilinearFilter,
+        jboolean audioEnabled,
+        jfloat audioVolume,
+        jint analogMode,
+        jint frameSkip) {
+    psx::render::SetVideoOptions(widescreenStretch == JNI_TRUE, bilinearFilter == JNI_TRUE);
+    psx::audio::SetAudioOptions(audioEnabled == JNI_TRUE, static_cast<float>(audioVolume));
+    g_analogMode.store(static_cast<int>(analogMode), std::memory_order_relaxed);
+    g_frameSkip.store(std::clamp(static_cast<int>(frameSkip), 0, 4), std::memory_order_relaxed);
+
+    std::lock_guard<std::mutex> lock(g_coreMutex);
+    if (g_gameRunning && g_core.retro_set_controller_port_device != nullptr) {
+        g_core.retro_set_controller_port_device(
+            0, (analogMode == 0) ? RETRO_DEVICE_JOYPAD : RETRO_DEVICE_ANALOG);
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_jojo_psx_NativeCore_nativeSetInputState(
+        JNIEnv* /* env */,
+        jobject /* thiz */,
+        jint padMask,
+        jint analogX,
+        jint analogY) {
+    g_padMask.store(static_cast<uint16_t>(padMask & 0xFFFF), std::memory_order_relaxed);
+    g_analogX.store(static_cast<int16_t>(std::clamp(static_cast<int>(analogX), -32767, 32767)),
+                    std::memory_order_relaxed);
+    g_analogY.store(static_cast<int16_t>(std::clamp(static_cast<int>(analogY), -32767, 32767)),
+                    std::memory_order_relaxed);
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -216,28 +473,22 @@ Java_com_jojo_psx_NativeCore_nativeOnSurfaceChanged(
 extern "C" JNIEXPORT void JNICALL
 Java_com_jojo_psx_NativeCore_nativeOnDrawFrame(
         JNIEnv* /* env */,
-        jobject /* thiz */) {
-    std::string titleCopy;
-    std::string serialCopy;
-    uint64_t bytesCopy = 0;
-    bool biosOk = false;
-
-    {
+        jobject /* thiz */,
+        jboolean isPaused) {
+    if (isPaused != JNI_TRUE) {
         std::lock_guard<std::mutex> lock(g_coreMutex);
-        biosOk = g_biosReady;
-        titleCopy = g_loadedRomTitle;
-        serialCopy = g_loadedDiscSerial;
-        bytesCopy = g_loadedRomBytes;
+        if (g_gameRunning && g_core.retro_run != nullptr) {
+            g_core.retro_run();
+        }
     }
-
-    const uint16_t padMask = g_padStateMask.load(std::memory_order_relaxed);
-    psx::render::RenderFrame(g_psxBiosRam, biosOk, titleCopy, serialCopy, bytesCopy, padMask);
+    psx::render::DrawCurrentTexture();
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_jojo_psx_NativeCore_nativeStopGame(
         JNIEnv* /* env */,
         jobject /* thiz */) {
-    g_padStateMask.store(0, std::memory_order_relaxed);
-    LOGI("Sesi layar permainan dihentikan.");
+    g_padMask.store(0, std::memory_order_relaxed);
+    g_analogX.store(0, std::memory_order_relaxed);
+    g_analogY.store(0, std::memory_order_relaxed);
 }

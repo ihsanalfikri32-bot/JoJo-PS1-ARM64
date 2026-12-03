@@ -1,15 +1,11 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
-#include <string>
+#include "libretro_minimal.h"
 
 namespace psx::render {
 
-// Resolusi internal default PS1 (320x240)
-constexpr int kDefaultFbWidth = 320;
-constexpr int kDefaultFbHeight = 240;
-
-// Bitmask tombol digital PlayStation 1 standar
 enum PadButton : uint16_t {
     PAD_SELECT   = 1u << 0,
     PAD_L3       = 1u << 1,
@@ -31,14 +27,10 @@ enum PadButton : uint16_t {
 
 void OnSurfaceCreated() noexcept;
 void OnSurfaceChanged(int surfaceWidth, int surfaceHeight) noexcept;
-void RenderFrame(const uint8_t* biosRam,
-                 bool biosReady,
-                 const std::string& discTitle,
-                 const std::string& discSerial,
-                 uint64_t discBytes,
-                 uint16_t padMask) noexcept;
+void SetVideoOptions(bool widescreenStretch, bool bilinearFilter) noexcept;
+void SetPixelFormat(enum retro_pixel_format fmt) noexcept;
 
-// Mengembalikan pointer RGBA8888 (320x240) bila core C++ eksternal ingin menulis piksel langsung
-uint32_t* GetFramebufferRGBA() noexcept;
+void SubmitCoreFrame(const void* data, unsigned width, unsigned height, size_t pitch) noexcept;
+void DrawCurrentTexture() noexcept;
 
 } // namespace psx::render
