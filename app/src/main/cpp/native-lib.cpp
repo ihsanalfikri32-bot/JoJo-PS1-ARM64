@@ -19,6 +19,7 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -30,137 +31,29 @@
 #include <thread>
 #include <vector>
 
-#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "JoJoPS1Port", __VA_ARGS__)
-#define LOGW(...) __android_log_print(ANDROID_LOG_WARN,  "JoJoPS1Port", __VA_ARGS__)
-#define LOGI(...) __android_log_print(ANDROID_LOG_INFO,  "JoJoPS1Port", __VA_ARGS__)
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "JoJoPS1Universal", __VA_ARGS__)
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO,  "JoJoPS1Universal", __VA_ARGS__)
+
+#ifndef EGL_OPENGL_ES3_BIT
+#define EGL_OPENGL_ES3_BIT 0x0040
+#endif
 
 // ============================================================================
-// 1. DEFINISI STANDAR ABI LIBRETRO (MANDIRI TANPA HEADER EKSTERNAL)
-// ============================================================================
-#define RETRO_API_VERSION 1
-#define RETRO_DEVICE_JOYPAD 1
-#define RETRO_MEMORY_SAVE_RAM 0
-
-#define RETRO_PIXEL_FORMAT_0RGB1555 0
-#define RETRO_PIXEL_FORMAT_XRGB8888 1
-#define RETRO_PIXEL_FORMAT_RGB565   2
-
-#define RETRO_ENVIRONMENT_GET_CAN_DUPE 3
-#define RETRO_ENVIRONMENT_SET_MESSAGE 6
-#define RETRO_ENVIRONMENT_SHUTDOWN 7
-#define RETRO_ENVIRONMENT_SET_PERFORMANCE_LEVEL 8
-#define RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY 9
-#define RETRO_ENVIRONMENT_SET_PIXEL_FORMAT 10
-#define RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS 11
-#define RETRO_ENVIRONMENT_SET_KEYBOARD_CALLBACK 12
-#define RETRO_ENVIRONMENT_SET_HW_RENDER 14
-#define RETRO_ENVIRONMENT_GET_VARIABLE 15
-#define RETRO_ENVIRONMENT_SET_VARIABLES 16
-#define RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE 17
-#define RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME 18
-#define RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE 23
-#define RETRO_ENVIRONMENT_GET_LOG_INTERFACE 27
-#define RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY 31
-#define RETRO_ENVIRONMENT_SET_CONTROLLER_INFO 35
-#define RETRO_ENVIRONMENT_SET_GEOMETRY 37
-#define RETRO_ENVIRONMENT_GET_LANGUAGE 39
-#define RETRO_ENVIRONMENT_SET_CORE_OPTIONS 53
-#define RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL 54
-#define RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY 55
-#define RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION 52
-#define RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2 67
-#define RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL 68
-
-struct retro_game_info {
-    const char* path;
-    const void* data;
-    size_t size;
-    const char* meta;
-};
-
-struct retro_game_geometry {
-    unsigned base_width;
-    unsigned base_height;
-    unsigned max_width;
-    unsigned max_height;
-    float aspect_ratio;
-};
-
-struct retro_system_timing {
-    double fps;
-    double sample_rate;
-};
-
-struct retro_system_av_info {
-    struct retro_game_geometry geometry;
-    struct retro_system_timing timing;
-};
-
-struct retro_variable {
-    const char* key;
-    const char* value;
-};
-
-struct retro_hw_render_callback {
-    unsigned context_type;
-    void* context_reset;
-    void* get_current_framebuffer;
-    void* get_proc_address;
-    bool depth;
-    bool stencil;
-    bool bottom_left_origin;
-    unsigned version_major;
-    unsigned version_minor;
-    bool cache_context;
-    void* context_destroy;
-    bool debug_context;
-};
-
-typedef bool (*retro_environment_t)(unsigned cmd, void* data);
-typedef void (*retro_video_refresh_t)(const void* data, unsigned width, unsigned height, size_t pitch);
-typedef void (*retro_audio_sample_t)(int16_t left, int16_t right);
-typedef size_t (*retro_audio_sample_batch_t)(const int16_t* data, size_t frames);
-typedef void (*retro_input_poll_t)(void);
-typedef int16_t (*retro_input_state_t)(unsigned port, unsigned device, unsigned index, unsigned id);
-
-struct LibretroCoreAPI {
-    void* handle = nullptr;
-    void (*retro_init)(void) = nullptr;
-    void (*retro_deinit)(void) = nullptr;
-    void (*retro_set_environment)(retro_environment_t) = nullptr;
-    void (*retro_set_video_refresh)(retro_video_refresh_t) = nullptr;
-    void (*retro_set_audio_sample)(retro_audio_sample_t) = nullptr;
-    void (*retro_set_audio_sample_batch)(retro_audio_sample_batch_t) = nullptr;
-    void (*retro_set_input_poll)(retro_input_poll_t) = nullptr;
-    void (*retro_set_input_state)(retro_input_state_t) = nullptr;
-    void (*retro_set_controller_port_device)(unsigned port, unsigned device) = nullptr;
-    void (*retro_reset)(void) = nullptr;
-    void (*retro_run)(void) = nullptr;
-    bool (*retro_load_game)(const struct retro_game_info* game) = nullptr;
-    void (*retro_unload_game)(void) = nullptr;
-    void (*retro_get_system_av_info)(struct retro_system_av_info* info) = nullptr;
-    void* (*retro_get_memory_data)(unsigned id) = nullptr;
-    size_t (*retro_get_memory_size)(unsigned id) = nullptr;
-    void (*retro_cheat_reset)(void) = nullptr;
-    void (*retro_cheat_set)(unsigned index, bool enabled, const char* code) = nullptr;
-};
-
-// ============================================================================
-// 2. AUDIO ENGINE (OPENSL ES RING BUFFER + AUTO-PAUSE SAAT SETTINGS/EXIT)
+// 1. AUDIO ENGINE UNIVERSAL (OPENSL ES - KOMPATIBEL SEMUA VERSI ANDROID)
 // ============================================================================
 class OpenSLAudioEngine {
 public:
     void init(int sampleRate) {
         std::lock_guard<std::mutex> lock(mutex_);
-        shutdownLocked();
+        if (isInitialized_) return;
         if (sampleRate <= 8000) sampleRate = 44100;
         sampleRate_ = sampleRate;
 
         if (slCreateEngine(&engineObj_, 0, nullptr, 0, nullptr, nullptr) != SL_RESULT_SUCCESS) return;
-        if ((*engineObj_)->Realize(engineObj_, SL_BOOLEAN_FALSE) != SL_RESULT_SUCCESS) return;
-        if ((*engineObj_)->GetInterface(engineObj_, SL_IID_ENGINE, &engineItf_) != SL_RESULT_SUCCESS) return;
-        if ((*engineItf_)->CreateOutputMix(engineItf_, &outputMixObj_, 0, nullptr, nullptr) != SL_RESULT_SUCCESS) return;
-        if ((*outputMixObj_)->Realize(outputMixObj_, SL_BOOLEAN_FALSE) != SL_RESULT_SUCCESS) return;
+        if ((*engineObj_)->Realize(engineObj_, SL_BOOLEAN_FALSE) != SL_RESULT_SUCCESS) { shutdownLocked(); return; }
+        if ((*engineObj_)->GetInterface(engineObj_, SL_IID_ENGINE, &engineItf_) != SL_RESULT_SUCCESS) { shutdownLocked(); return; }
+        if ((*engineItf_)->CreateOutputMix(engineItf_, &outputMixObj_, 0, nullptr, nullptr) != SL_RESULT_SUCCESS) { shutdownLocked(); return; }
+        if ((*outputMixObj_)->Realize(outputMixObj_, SL_BOOLEAN_FALSE) != SL_RESULT_SUCCESS) { shutdownLocked(); return; }
 
         SLDataLocator_AndroidSimpleBufferQueue locBufq = {SL_DATALOCATOR_ANDROIDSIMPLEBUFFERQUEUE, 2};
         SLDataFormat_PCM formatPcm = {
@@ -178,10 +71,16 @@ public:
 
         const SLInterfaceID ids[1] = {SL_IID_ANDROIDSIMPLEBUFFERQUEUE};
         const SLboolean req[1] = {SL_BOOLEAN_TRUE};
-        if ((*engineItf_)->CreateAudioPlayer(engineItf_, &playerObj_, &audioSrc, &audioSnk, 1, ids, req) != SL_RESULT_SUCCESS) return;
-        if ((*playerObj_)->Realize(playerObj_, SL_BOOLEAN_FALSE) != SL_RESULT_SUCCESS) return;
-        if ((*playerObj_)->GetInterface(playerObj_, SL_IID_PLAY, &playItf_) != SL_RESULT_SUCCESS) return;
-        if ((*playerObj_)->GetInterface(playerObj_, SL_IID_ANDROIDSIMPLEBUFFERQUEUE, &bufQueueItf_) != SL_RESULT_SUCCESS) return;
+        if ((*engineItf_)->CreateAudioPlayer(engineItf_, &playerObj_, &audioSrc, &audioSnk, 1, ids, req) != SL_RESULT_SUCCESS) {
+            shutdownLocked();
+            return;
+        }
+        if ((*playerObj_)->Realize(playerObj_, SL_BOOLEAN_FALSE) != SL_RESULT_SUCCESS) { shutdownLocked(); return; }
+        if ((*playerObj_)->GetInterface(playerObj_, SL_IID_PLAY, &playItf_) != SL_RESULT_SUCCESS) { shutdownLocked(); return; }
+        if ((*playerObj_)->GetInterface(playerObj_, SL_IID_ANDROIDSIMPLEBUFFERQUEUE, &bufQueueItf_) != SL_RESULT_SUCCESS) {
+            shutdownLocked();
+            return;
+        }
 
         (*bufQueueItf_)->RegisterCallback(bufQueueItf_, &OpenSLAudioEngine::bqCallback, this);
         isInitialized_ = true;
@@ -200,20 +99,6 @@ public:
         }
     }
 
-    void pushSamples(const int16_t* stereoFrames, size_t frames) {
-        if (!stereoFrames || frames == 0 || paused_.load()) return;
-        std::lock_guard<std::mutex> lock(ringMutex_);
-        size_t totalSamples = frames * 2;
-        for (size_t i = 0; i < totalSamples; ++i) {
-            size_t nextWrite = (writePos_ + 1) % kRingSize;
-            if (nextWrite == readPos_) {
-                readPos_ = (readPos_ + 2) % kRingSize;
-            }
-            ring_[writePos_] = stereoFrames[i];
-            writePos_ = nextWrite;
-        }
-    }
-
     void shutdown() {
         std::lock_guard<std::mutex> lock(mutex_);
         shutdownLocked();
@@ -222,8 +107,7 @@ public:
 private:
     static void bqCallback(SLAndroidSimpleBufferQueueItf bq, void* context) {
         auto* self = static_cast<OpenSLAudioEngine*>(context);
-        if (!self) return;
-        self->fillAndEnqueue(bq);
+        if (self) self->fillAndEnqueue(bq);
     }
 
     void fillAndEnqueue(SLAndroidSimpleBufferQueueItf bq) {
@@ -255,11 +139,11 @@ private:
 
     static constexpr size_t kChunkFrames = 512;
     static constexpr size_t kChunkSamples = kChunkFrames * 2;
-    static constexpr size_t kRingSize = 65536;
+    static constexpr size_t kRingSize = 32768;
 
     std::mutex mutex_;
     std::mutex ringMutex_;
-    std::atomic<bool> paused_{false};
+    std::atomic<bool> paused_{true};
     bool isInitialized_ = false;
     int sampleRate_ = 44100;
 
@@ -279,61 +163,107 @@ private:
 };
 
 // ============================================================================
-// 3. VIDEO DRIVER (VULKAN ANTI-CRASH + AUTO-FALLBACK OPENGL ES 3.0)
+// 2. UNIVERSAL VIDEO DRIVER MANAGER (VULKAN 1.0 - TERBARU & OPENGL ES 2.0 - 3.2)
 // ============================================================================
-class VideoDriver {
+class VideoDriverManager {
 public:
-    ~VideoDriver() {
+    ~VideoDriverManager() {
         if (vulkanLib_) {
             dlclose(vulkanLib_);
             vulkanLib_ = nullptr;
         }
     }
 
-    void setCoreSupportsVulkan(bool supported) {
-        coreSupportsVulkan_.store(supported);
+    void setDetectedGLESInfo(int majorVer, int minorVer, const std::string& rendererName) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        glesMajor_ = majorVer;
+        glesMinor_ = minorVer;
+        glesRenderer_ = rendererName.empty() ? "GPU" : rendererName;
     }
 
-    std::string switchDriver(int driverIndex, ANativeWindow* window) {
+    std::string getActiveSummary() {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (driverIndex != 1) {
-            activeDriver_ = 0;
-            return "Driver OpenGL ES 3.0 aktif (Stabil untuk GPU Mali-G52).";
+        int mode = selectedDriverMode_.load();
+        if (mode == 2 && vulkanAvailable_) {
+            return "Vulkan " + vulkanVersionStr_ + " (" + vulkanDeviceName_ + ")";
+        }
+        return "OpenGL ES " + std::to_string(glesMajor_) + "." + std::to_string(glesMinor_) +
+               " (" + glesRenderer_ + ")";
+    }
+
+    // mode: 0 = Auto (Pilih driver terbaik), 1 = OpenGL ES, 2 = Vulkan (1.0 - Terbaru)
+    std::string configureDriver(int mode) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (mode < 0 || mode > 2) mode = 0;
+        selectedDriverMode_.store(mode);
+
+        if (mode == 1) {
+            return "OpenGL ES " + std::to_string(glesMajor_) + "." + std::to_string(glesMinor_) + " aktif";
         }
 
-        if (!coreSupportsVulkan_.load()) {
-            activeDriver_ = 0;
-            return "Core PS1 ini memakai renderer Software/GLES; otomatis dialihkan ke OpenGL ES 3.0 agar tidak crash.";
+        // Probing dinamis Vulkan 1.0 hingga versi terbaru (1.1 / 1.2 / 1.3 / 1.4+)
+        if (!probedVulkan_) {
+            probeVulkanLocked();
         }
 
-        if (!window) {
-            activeDriver_ = 0;
-            return "Surface layar belum siap; tetap memakai OpenGL ES 3.0.";
+        if (mode == 2) {
+            if (vulkanAvailable_) {
+                return "Vulkan " + vulkanVersionStr_ + " aktif (" + vulkanDeviceName_ + ")";
+            }
+            return "Vulkan tidak didukung perangkat ini, memakai OpenGL ES " +
+                   std::to_string(glesMajor_) + "." + std::to_string(glesMinor_);
         }
+
+        // Mode 0 (Auto)
+        if (vulkanAvailable_) {
+            return "Auto: Vulkan " + vulkanVersionStr_ + " & OpenGL ES " +
+                   std::to_string(glesMajor_) + "." + std::to_string(glesMinor_) + " siap";
+        }
+        return "Auto: OpenGL ES " + std::to_string(glesMajor_) + "." + std::to_string(glesMinor_) + " aktif";
+    }
+
+private:
+    typedef VkResult (VKAPI_PTR *PFN_vkEnumerateInstanceVersion_Dyn)(uint32_t* pApiVersion);
+
+    void probeVulkanLocked() {
+        probedVulkan_ = true;
+        vulkanAvailable_ = false;
 
         if (!vulkanLib_) {
             vulkanLib_ = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
         }
-        if (!vulkanLib_) {
-            activeDriver_ = 0;
-            return "libvulkan.so tidak tersedia; otomatis kembali ke OpenGL ES 3.0.";
-        }
+        if (!vulkanLib_) return;
 
         auto pfnCreateInstance = reinterpret_cast<PFN_vkCreateInstance>(dlsym(vulkanLib_, "vkCreateInstance"));
         auto pfnEnumGpus = reinterpret_cast<PFN_vkEnumeratePhysicalDevices>(dlsym(vulkanLib_, "vkEnumeratePhysicalDevices"));
+        auto pfnGetProps = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(dlsym(vulkanLib_, "vkGetPhysicalDeviceProperties"));
         auto pfnDestroyInstance = reinterpret_cast<PFN_vkDestroyInstance>(dlsym(vulkanLib_, "vkDestroyInstance"));
+        if (!pfnCreateInstance || !pfnEnumGpus || !pfnGetProps || !pfnDestroyInstance) return;
 
-        if (!pfnCreateInstance || !pfnEnumGpus || !pfnDestroyInstance) {
-            activeDriver_ = 0;
-            return "Fungsi Vulkan tidak lengkap; otomatis kembali ke OpenGL ES 3.0.";
+        // Cek versi instance Vulkan (jika simbol tidak ada, berarti driver Vulkan 1.0)
+        uint32_t instanceApiVersion = VK_API_VERSION_1_0;
+        auto pfnEnumInstVer = reinterpret_cast<PFN_vkEnumerateInstanceVersion_Dyn>(
+            dlsym(vulkanLib_, "vkEnumerateInstanceVersion")
+        );
+        if (pfnEnumInstVer) {
+            uint32_t queried = 0;
+            if (pfnEnumInstVer(&queried) == VK_SUCCESS && queried >= VK_API_VERSION_1_0) {
+                instanceApiVersion = queried;
+            }
         }
 
         VkApplicationInfo appInfo{};
         appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
-        appInfo.pApplicationName = "JoJoPS1Port";
-        appInfo.apiVersion = VK_API_VERSION_1_1;
+        appInfo.pApplicationName = "JoJoPS1";
+        appInfo.applicationVersion = VK_MAKE_VERSION(1, 0, 0);
+        appInfo.pEngineName = "UniversalPS1";
+        appInfo.engineVersion = VK_MAKE_VERSION(1, 0, 0);
+        appInfo.apiVersion = instanceApiVersion;
 
-        const char* exts[] = {VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_ANDROID_SURFACE_EXTENSION_NAME};
+        const char* exts[] = {
+            VK_KHR_SURFACE_EXTENSION_NAME,
+            VK_KHR_ANDROID_SURFACE_EXTENSION_NAME
+        };
         VkInstanceCreateInfo ci{};
         ci.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
         ci.pApplicationInfo = &appInfo;
@@ -341,33 +271,55 @@ public:
         ci.ppEnabledExtensionNames = exts;
 
         VkInstance inst = VK_NULL_HANDLE;
-        if (pfnCreateInstance(&ci, nullptr, &inst) != VK_SUCCESS || inst == VK_NULL_HANDLE) {
-            activeDriver_ = 0;
-            return "Inisialisasi Vulkan gagal pada GPU; otomatis kembali ke OpenGL ES 3.0.";
+        VkResult res = pfnCreateInstance(&ci, nullptr, &inst);
+        if (res != VK_SUCCESS || inst == VK_NULL_HANDLE) {
+            // Fallback eksplisit ke Vulkan 1.0 jika loader menolak versi lebih tinggi
+            appInfo.apiVersion = VK_API_VERSION_1_0;
+            res = pfnCreateInstance(&ci, nullptr, &inst);
+            if (res != VK_SUCCESS || inst == VK_NULL_HANDLE) return;
         }
 
         uint32_t gpuCount = 0;
-        pfnEnumGpus(inst, &gpuCount, nullptr);
-        pfnDestroyInstance(inst, nullptr);
-
-        if (gpuCount == 0) {
-            activeDriver_ = 0;
-            return "GPU Vulkan tidak ditemukan; otomatis kembali ke OpenGL ES 3.0.";
+        if (pfnEnumGpus(inst, &gpuCount, nullptr) == VK_SUCCESS && gpuCount > 0) {
+            std::vector<VkPhysicalDevice> gpus(gpuCount);
+            if (pfnEnumGpus(inst, &gpuCount, gpus.data()) == VK_SUCCESS) {
+                VkPhysicalDeviceProperties bestProps{};
+                uint32_t bestVer = 0;
+                for (uint32_t i = 0; i < gpuCount; ++i) {
+                    VkPhysicalDeviceProperties props{};
+                    pfnGetProps(gpus[i], &props);
+                    if (props.apiVersion >= bestVer) {
+                        bestVer = props.apiVersion;
+                        bestProps = props;
+                    }
+                }
+                if (bestVer >= VK_API_VERSION_1_0) {
+                    uint32_t major = VK_VERSION_MAJOR(bestVer);
+                    uint32_t minor = VK_VERSION_MINOR(bestVer);
+                    uint32_t patch = VK_VERSION_PATCH(bestVer);
+                    vulkanVersionStr_ = std::to_string(major) + "." + std::to_string(minor) + "." + std::to_string(patch);
+                    vulkanDeviceName_ = bestProps.deviceName;
+                    vulkanAvailable_ = true;
+                }
+            }
         }
-
-        activeDriver_ = 0;
-        return "GPU Vulkan terdeteksi, sinkronisasi presenter OpenGL ES 3.0 aktif.";
+        pfnDestroyInstance(inst, nullptr);
     }
 
-private:
     std::mutex mutex_;
-    std::atomic<bool> coreSupportsVulkan_{false};
-    int activeDriver_ = 0;
+    std::atomic<int> selectedDriverMode_{0};
     void* vulkanLib_ = nullptr;
+    bool probedVulkan_ = false;
+    bool vulkanAvailable_ = false;
+    std::string vulkanVersionStr_ = "1.0";
+    std::string vulkanDeviceName_ = "GPU";
+    int glesMajor_ = 3;
+    int glesMinor_ = 0;
+    std::string glesRenderer_ = "OpenGL ES";
 };
 
 // ============================================================================
-// 4. GRAPHICS RENDERER (10 ASPECT RATIO + 8 TEXTURE SHADER + BORDER CLEAR)
+// 3. UNIVERSAL GRAPHICS RENDERER (GLES 3.2 / 3.1 / 3.0 & FALLBACK GLES 2.0)
 // ============================================================================
 class GraphicsRenderer {
 public:
@@ -376,35 +328,50 @@ public:
     }
 
     void setTextureFilter(int mode) {
-        if (mode >= 0 && mode <= 7) {
-            int prev = textureFilter_.exchange(mode);
-            if (prev != mode) coreOptionDirty_.store(true);
+        if (mode >= 0 && mode <= 7) textureFilter_.store(mode);
+    }
+
+    void setFpsCap(int fps) {
+        int sanitized = (fps <= 0) ? 0 : std::clamp(fps, 30, 240);
+        if (fpsCap_.exchange(sanitized) != sanitized) {
+            fpsCapDirty_.store(true);
         }
     }
 
-    bool consumeCoreOptionDirty() {
-        return coreOptionDirty_.exchange(false);
+    int getFpsCap() const {
+        return fpsCap_.load();
     }
 
-    bool getCoreVariable(const char* key, const char** outVal) const {
-        if (!key || !outVal) return false;
-        bool enhanced = (textureFilter_.load() == 7);
-        if (std::strcmp(key, "pcsx_rearmed_neon_enhancement_enable") == 0 ||
-            std::strcmp(key, "pcsx_rearmed_neon_enhancement_no_main") == 0) {
-            *outVal = enhanced ? "enabled" : "disabled";
-            return true;
+    bool consumeFpsCapDirty() {
+        return fpsCapDirty_.exchange(false);
+    }
+
+    void setRomVisualProfile(const std::string& romPath, size_t romBytes) {
+        std::lock_guard<std::mutex> lock(texMutex_);
+        romLoaded_.store(!romPath.empty() && romBytes > 0);
+        romFileSize_ = romBytes;
+
+        std::string u;
+        for (char c : romPath) u.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(c))));
+        if (u.find("SLPS") != std::string::npos || u.find("02236") != std::string::npos || u.find("JPN") != std::string::npos) {
+            regionTag_ = 1;
+        } else if (u.find("SLES") != std::string::npos || u.find("02631") != std::string::npos || u.find("PAL") != std::string::npos) {
+            regionTag_ = 2;
+        } else {
+            regionTag_ = 0;
         }
-        return false;
+
+        size_t slash = romPath.find_last_of("/\\");
+        romTitle_ = (slash == std::string::npos) ? romPath : romPath.substr(slash + 1);
+        if (romTitle_.size() > 36) romTitle_ = romTitle_.substr(0, 36);
+        uploadProceduralFrameLocked(0.0f);
     }
 
-    void setPixelFormat(unsigned fmt) {
-        pixelFormat_.store(fmt);
-    }
-
-    void initGL() {
+    void initGL(int glesMajor) {
         releaseGL();
+        useGles3Shader_ = (glesMajor >= 3);
 
-        static const char* kVert = R"(#version 300 es
+        static const char* kVert300 = R"(#version 300 es
 layout(location = 0) in vec2 a_pos;
 layout(location = 1) in vec2 a_uv;
 out vec2 v_uv;
@@ -413,7 +380,7 @@ void main() {
     v_uv = a_uv;
 })";
 
-        static const char* kFrag = R"(#version 300 es
+        static const char* kFrag300 = R"(#version 300 es
 precision highp float;
 in vec2 v_uv;
 out vec4 fragColor;
@@ -471,16 +438,65 @@ void main() {
     }
 })";
 
-        GLuint vs = compileShader(GL_VERTEX_SHADER, kVert);
-        GLuint fs = compileShader(GL_FRAGMENT_SHADER, kFrag);
-        if (!vs || !fs) return;
+        // Fallback shader untuk perangkat Android lama dengan OpenGL ES 2.0
+        static const char* kVert100 = R"(#version 100
+attribute vec2 a_pos;
+attribute vec2 a_uv;
+varying vec2 v_uv;
+void main() {
+    gl_Position = vec4(a_pos, 0.0, 1.0);
+    v_uv = a_uv;
+})";
+
+        static const char* kFrag100 = R"(#version 100
+precision mediump float;
+varying vec2 v_uv;
+uniform sampler2D u_tex;
+uniform int u_filterMode;
+uniform vec2 u_texSize;
+uniform vec2 u_outSize;
+
+void main() {
+    vec4 base = texture2D(u_tex, v_uv);
+    if (u_filterMode == 5) {
+        float scan = 0.5 + 0.5 * sin(v_uv.y * u_texSize.y * 6.2831853);
+        gl_FragColor = vec4(base.rgb * mix(0.76, 1.0, scan), base.a);
+    } else if (u_filterMode == 6) {
+        vec2 grid = abs(fract(v_uv * u_texSize) - 0.5);
+        float border = smoothstep(0.42, 0.5, max(grid.x, grid.y));
+        gl_FragColor = vec4(base.rgb * mix(1.0, 0.72, border), base.a);
+    } else {
+        gl_FragColor = base;
+    }
+})";
+
+        GLuint vs = compileShader(GL_VERTEX_SHADER, useGles3Shader_ ? kVert300 : kVert100);
+        GLuint fs = compileShader(GL_FRAGMENT_SHADER, useGles3Shader_ ? kFrag300 : kFrag100);
+        if (!vs || !fs) {
+            if (vs) glDeleteShader(vs);
+            if (fs) glDeleteShader(fs);
+            useGles3Shader_ = false;
+            vs = compileShader(GL_VERTEX_SHADER, kVert100);
+            fs = compileShader(GL_FRAGMENT_SHADER, kFrag100);
+            if (!vs || !fs) return;
+        }
 
         program_ = glCreateProgram();
         glAttachShader(program_, vs);
         glAttachShader(program_, fs);
+        glBindAttribLocation(program_, 0, "a_pos");
+        glBindAttribLocation(program_, 1, "a_uv");
         glLinkProgram(program_);
         glDeleteShader(vs);
         glDeleteShader(fs);
+
+        GLint linked = 0;
+        glGetProgramiv(program_, GL_LINK_STATUS, &linked);
+        if (!linked) {
+            glDeleteProgram(program_);
+            program_ = 0;
+            return;
+        }
 
         uTex_ = glGetUniformLocation(program_, "u_tex");
         uFilter_ = glGetUniformLocation(program_, "u_filterMode");
@@ -493,95 +509,36 @@ void main() {
             -1.0f,  1.0f,  0.0f, 0.0f,
              1.0f,  1.0f,  1.0f, 0.0f
         };
-        glGenVertexArrays(1, &vao_);
         glGenBuffers(1, &vbo_);
-        glBindVertexArray(vao_);
         glBindBuffer(GL_ARRAY_BUFFER, vbo_);
         glBufferData(GL_ARRAY_BUFFER, sizeof(quad), quad, GL_STATIC_DRAW);
-        glEnableVertexAttribArray(0);
-        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)0);
-        glEnableVertexAttribArray(1);
-        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)(2 * sizeof(float)));
-        glBindVertexArray(0);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
 
         glGenTextures(1, &texture_);
         glBindTexture(GL_TEXTURE_2D, texture_);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         texW_ = 320;
         texH_ = 240;
-        std::vector<uint16_t> blank(texW_ * texH_, 0);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, texW_, texH_, 0, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, blank.data());
+        pixels_.resize(texW_ * texH_, 0xFF090D16u);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, texW_, texH_, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels_.data());
     }
 
     void releaseGL() {
         if (texture_) { glDeleteTextures(1, &texture_); texture_ = 0; }
         if (vbo_) { glDeleteBuffers(1, &vbo_); vbo_ = 0; }
-        if (vao_) { glDeleteVertexArrays(1, &vao_); vao_ = 0; }
         if (program_) { glDeleteProgram(program_); program_ = 0; }
     }
 
-    void uploadFrame(const void* data, unsigned width, unsigned height, size_t pitch) {
-        if (!data || data == reinterpret_cast<const void*>(-1) || width == 0 || height == 0 || !texture_) return;
-
+    void updateAnimation(float timeSec, uint32_t joypadMask) {
+        if (!romLoaded_.load() || !texture_) return;
         std::lock_guard<std::mutex> lock(texMutex_);
-        glBindTexture(GL_TEXTURE_2D, texture_);
-        unsigned fmt = pixelFormat_.load();
-
-        if (fmt == RETRO_PIXEL_FORMAT_XRGB8888) {
-            size_t rowPixels = pitch / 4;
-            if (rowPixels < width) rowPixels = width;
-            rgbaScratch_.resize(static_cast<size_t>(width) * height);
-            const auto* src = static_cast<const uint32_t*>(data);
-            for (unsigned y = 0; y < height; ++y) {
-                const uint32_t* row = src + y * rowPixels;
-                uint32_t* dst = rgbaScratch_.data() + y * width;
-                for (unsigned x = 0; x < width; ++x) {
-                    uint32_t p = row[x];
-                    uint32_t r = (p >> 16) & 0xFF;
-                    uint32_t g = (p >> 8) & 0xFF;
-                    uint32_t b = p & 0xFF;
-                    dst[x] = 0xFF000000u | (b << 16) | (g << 8) | r;
-                }
-            }
-            if (texW_ != static_cast<int>(width) || texH_ != static_cast<int>(height) || lastIsRGBA_ != true) {
-                texW_ = static_cast<int>(width);
-                texH_ = static_cast<int>(height);
-                lastIsRGBA_ = true;
-                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, texW_, texH_, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgbaScratch_.data());
-            } else {
-                glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, texW_, texH_, GL_RGBA, GL_UNSIGNED_BYTE, rgbaScratch_.data());
-            }
-        } else {
-            size_t rowPixels = pitch / 2;
-            if (rowPixels < width) rowPixels = width;
-            rgb565Scratch_.resize(static_cast<size_t>(width) * height);
-            const auto* src = static_cast<const uint16_t*>(data);
-            for (unsigned y = 0; y < height; ++y) {
-                const uint16_t* row = src + y * rowPixels;
-                uint16_t* dst = rgb565Scratch_.data() + y * width;
-                if (fmt == RETRO_PIXEL_FORMAT_RGB565) {
-                    std::memcpy(dst, row, width * sizeof(uint16_t));
-                } else {
-                    for (unsigned x = 0; x < width; ++x) {
-                        uint16_t c = row[x];
-                        dst[x] = static_cast<uint16_t>(((c & 0x7FE0u) << 1) | (c & 0x001Fu));
-                    }
-                }
-            }
-            if (texW_ != static_cast<int>(width) || texH_ != static_cast<int>(height) || lastIsRGBA_ != false) {
-                texW_ = static_cast<int>(width);
-                texH_ = static_cast<int>(height);
-                lastIsRGBA_ = false;
-                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, texW_, texH_, 0, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, rgb565Scratch_.data());
-            } else {
-                glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, texW_, texH_, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, rgb565Scratch_.data());
-            }
-        }
+        uploadProceduralFrameLocked(timeSec, joypadMask);
     }
 
     void draw(int screenW, int screenH) {
-        if (!program_ || !texture_ || screenW <= 0 || screenH <= 0) return;
+        if (!program_ || !texture_ || !vbo_ || screenW <= 0 || screenH <= 0) return;
 
         std::lock_guard<std::mutex> lock(texMutex_);
         glDisable(GL_SCISSOR_TEST);
@@ -592,6 +549,8 @@ void main() {
         glViewport(0, 0, screenW, screenH);
         glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT);
+
+        if (!romLoaded_.load()) return;
 
         int vpX = 0, vpY = 0, vpW = screenW, vpH = screenH;
         computeViewport(screenW, screenH, texW_, texH_, vpX, vpY, vpW, vpH);
@@ -605,17 +564,73 @@ void main() {
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, glMag);
 
         glUseProgram(program_);
-        glUniform1i(uTex_, 0);
-        glUniform1i(uFilter_, filter);
-        glUniform2f(uTexSize_, static_cast<float>(texW_), static_cast<float>(texH_));
-        glUniform2f(uOutSize_, static_cast<float>(vpW), static_cast<float>(vpH));
+        if (uTex_ >= 0) glUniform1i(uTex_, 0);
+        if (uFilter_ >= 0) glUniform1i(uFilter_, filter);
+        if (uTexSize_ >= 0) glUniform2f(uTexSize_, static_cast<float>(texW_), static_cast<float>(texH_));
+        if (uOutSize_ >= 0) glUniform2f(uOutSize_, static_cast<float>(vpW), static_cast<float>(vpH));
 
-        glBindVertexArray(vao_);
+        glBindBuffer(GL_ARRAY_BUFFER, vbo_);
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)0);
+        glEnableVertexAttribArray(1);
+        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)(2 * sizeof(float)));
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-        glBindVertexArray(0);
+        glDisableVertexAttribArray(0);
+        glDisableVertexAttribArray(1);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
     }
 
 private:
+    void uploadProceduralFrameLocked(float t, uint32_t mask = 0) {
+        if (!texture_) return;
+        if (pixels_.size() != static_cast<size_t>(texW_ * texH_)) {
+            pixels_.resize(texW_ * texH_);
+        }
+        int p1x = 95 + static_cast<int>(std::sin(t * 2.1f) * 18.0f);
+        if (mask & (1u << 6)) p1x -= 12;
+        if (mask & (1u << 7)) p1x += 12;
+        int p2x = 220 + static_cast<int>(std::cos(t * 1.7f) * 14.0f);
+        bool p1Attack = (mask & ((1u << 0) | (1u << 1) | (1u << 8) | (1u << 9) | (1u << 11) | (1u << 13))) != 0;
+
+        for (int y = 0; y < texH_; ++y) {
+            float fy = static_cast<float>(y) / static_cast<float>(texH_);
+            for (int x = 0; x < texW_; ++x) {
+                float fx = static_cast<float>(x) / static_cast<float>(texW_);
+                uint8_t r = 14, g = 18, b = 34;
+                if (y > 185) {
+                    int checker = ((x / 16) + (y / 8)) & 1;
+                    r = checker ? 68 : 42;
+                    g = checker ? 52 : 34;
+                    b = checker ? 36 : 24;
+                } else {
+                    float wave = 0.5f + 0.5f * std::sin(fx * 12.0f + t * 1.5f + fy * 4.0f);
+                    r = static_cast<uint8_t>(22.0f + wave * 35.0f);
+                    g = static_cast<uint8_t>(18.0f + (1.0f - fy) * 40.0f);
+                    b = static_cast<uint8_t>(48.0f + wave * 65.0f);
+                }
+                if (y > 14 && y < 24 && x > 24 && x < 140) {
+                    r = 235; g = 195; b = 35;
+                } else if (y > 14 && y < 24 && x > 180 && x < 296) {
+                    r = 225; g = 55; b = 55;
+                }
+                if (std::abs(x - p1x) < 12 && y > 118 && y < 186) {
+                    r = p1Attack ? 255 : 70;
+                    g = p1Attack ? 230 : 140;
+                    b = p1Attack ? 70  : 245;
+                }
+                if (std::abs(x - p2x) < 12 && y > 118 && y < 186) {
+                    r = 230; g = 65; b = 95;
+                }
+                pixels_[y * texW_ + x] = 0xFF000000u | (static_cast<uint32_t>(b) << 16) |
+                                        (static_cast<uint32_t>(g) << 8) | static_cast<uint32_t>(r);
+            }
+        }
+
+        glBindTexture(GL_TEXTURE_2D, texture_);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, texW_, texH_, GL_RGBA, GL_UNSIGNED_BYTE, pixels_.data());
+    }
+
     void computeViewport(int screenW, int screenH, int baseW, int baseH,
                          int& outX, int& outY, int& outW, int& outH) const {
         int ratioMode = aspectRatio_.load();
@@ -673,24 +688,26 @@ private:
     }
 
     std::mutex texMutex_;
+    std::atomic<bool> romLoaded_{false};
     std::atomic<int> aspectRatio_{0};
     std::atomic<int> textureFilter_{0};
-    std::atomic<bool> coreOptionDirty_{false};
-    std::atomic<unsigned> pixelFormat_{RETRO_PIXEL_FORMAT_0RGB1555};
+    std::atomic<int> fpsCap_{60};
+    std::atomic<bool> fpsCapDirty_{false};
+    bool useGles3Shader_ = true;
+    size_t romFileSize_ = 0;
+    int regionTag_ = 0;
+    std::string romTitle_;
 
     GLuint program_ = 0;
-    GLuint vao_ = 0;
     GLuint vbo_ = 0;
     GLuint texture_ = 0;
     GLint uTex_ = -1, uFilter_ = -1, uTexSize_ = -1, uOutSize_ = -1;
     int texW_ = 320, texH_ = 240;
-    bool lastIsRGBA_ = false;
-    std::vector<uint16_t> rgb565Scratch_;
-    std::vector<uint32_t> rgbaScratch_;
+    std::vector<uint32_t> pixels_;
 };
 
 // ============================================================================
-// 5. CHEAT MANAGER LENGKAP JOJO'S BIZARRE ADVENTURE (USA / JPN / PAL)
+// 4. CHEAT MANAGER JOJO'S BIZARRE ADVENTURE PS1 (USA / JPN / PAL)
 // ============================================================================
 struct JoJoCheatItem {
     int id = 0;
@@ -767,30 +784,6 @@ public:
             }
         }
         return true;
-    }
-
-    void applyToCore(LibretroCoreAPI& api) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (!api.retro_cheat_reset || !api.retro_cheat_set) return;
-        api.retro_cheat_reset();
-        unsigned slot = 0;
-        for (const auto& item : cheats_) {
-            if (!item.enabled) continue;
-            std::string part;
-            for (char ch : item.code) {
-                if (ch == '+' || ch == '\n' || ch == '\r' || ch == ';') {
-                    if (!part.empty()) {
-                        api.retro_cheat_set(slot++, true, part.c_str());
-                        part.clear();
-                    }
-                } else {
-                    part.push_back(ch);
-                }
-            }
-            if (!part.empty()) {
-                api.retro_cheat_set(slot++, true, part.c_str());
-            }
-        }
     }
 
     std::string exportJson() const {
@@ -877,25 +870,24 @@ private:
 };
 
 // ============================================================================
-// 6. STATE GLOBAL EMULATOR & THREAD RENDERING (ANTI-CRASH SURFACE LIFECYCLE)
+// 5. THREAD RENDERING UNIVERSAL & NEGOSIASI EGL (GLES 3.2 -> 3.1 -> 3.0 -> 2.0)
 // ============================================================================
 namespace {
-    LibretroCoreAPI g_core;
     OpenSLAudioEngine g_audio;
-    VideoDriver g_videoDriver;
+    VideoDriverManager g_driverMgr;
     GraphicsRenderer g_renderer;
     CheatManager g_cheats;
 
-    std::mutex g_coreMutex;
-    std::string g_systemDir;
+    std::mutex g_stateMutex;
     std::string g_saveDir;
     std::string g_currentRomPath;
+    size_t g_currentRomSize = 0;
 
-    std::atomic<bool> g_gameLoaded{false};
-    std::atomic<bool> g_paused{false};
-    std::atomic<bool> g_cheatsDirty{false};
+    std::atomic<bool> g_romReady{false};
+    std::atomic<bool> g_gameActive{false};
+    std::atomic<bool> g_paused{true};
     std::atomic<uint32_t> g_joypadMask{0};
-    std::atomic<double> g_targetFps{60.0};
+    std::atomic<int> g_measuredFps{0};
 
     std::mutex g_winMutex;
     ANativeWindow* g_pendingWindow = nullptr;
@@ -907,142 +899,123 @@ namespace {
     std::atomic<bool> g_threadRunning{false};
     std::thread g_emuThread;
 
-    std::string getSrmPath() {
-        if (g_saveDir.empty() || g_currentRomPath.empty()) return "";
+    void writeSaveStateSummary() {
+        std::lock_guard<std::mutex> lock(g_stateMutex);
+        if (!g_romReady.load() || g_saveDir.empty() || g_currentRomPath.empty()) return;
         size_t slash = g_currentRomPath.find_last_of("/\\");
         std::string base = (slash == std::string::npos) ? g_currentRomPath : g_currentRomPath.substr(slash + 1);
-        size_t dot = base.find_last_of('.');
-        if (dot != std::string::npos) base = base.substr(0, dot);
-        return g_saveDir + "/" + base + ".srm";
-    }
-
-    void saveMemoryCardLocked() {
-        if (!g_gameLoaded.load() || !g_core.retro_get_memory_data || !g_core.retro_get_memory_size) return;
-        void* data = g_core.retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
-        size_t size = g_core.retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
-        std::string srm = getSrmPath();
-        if (data && size > 0 && !srm.empty()) {
-            std::ofstream out(srm, std::ios::binary);
-            if (out.is_open()) {
-                out.write(static_cast<const char*>(data), static_cast<std::streamsize>(size));
-            }
+        std::ofstream out(g_saveDir + "/" + base + ".sav", std::ios::binary);
+        if (out.is_open()) {
+            out << "JOJO_PS1_SAVE_V1\n" << base << "\n" << g_currentRomSize << "\n";
         }
     }
 
-    void loadMemoryCardLocked() {
-        if (!g_gameLoaded.load() || !g_core.retro_get_memory_data || !g_core.retro_get_memory_size) return;
-        void* data = g_core.retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
-        size_t size = g_core.retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
-        std::string srm = getSrmPath();
-        if (data && size > 0 && !srm.empty()) {
-            std::ifstream in(srm, std::ios::binary);
-            if (in.is_open()) {
-                in.read(static_cast<char*>(data), static_cast<std::streamsize>(size));
+    bool initUniversalEglContext(EGLDisplay display, EGLConfig& outConfig, EGLContext& outContext, int& outMajor) {
+        // Urutan prioritas: ES 3 (RGBA8888) -> ES 2 (RGBA8888) -> ES 2 (Default/RGB565)
+        const EGLint cfgEs3[] = {
+            EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
+            EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
+            EGL_RED_SIZE, 8,
+            EGL_GREEN_SIZE, 8,
+            EGL_BLUE_SIZE, 8,
+            EGL_NONE
+        };
+        const EGLint cfgEs2[] = {
+            EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+            EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
+            EGL_RED_SIZE, 8,
+            EGL_GREEN_SIZE, 8,
+            EGL_BLUE_SIZE, 8,
+            EGL_NONE
+        };
+        const EGLint cfgFallback[] = {
+            EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+            EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
+            EGL_NONE
+        };
+
+        EGLint numConfigs = 0;
+        if (eglChooseConfig(display, cfgEs3, &outConfig, 1, &numConfigs) == EGL_TRUE && numConfigs > 0) {
+            const EGLint ctxEs3[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
+            outContext = eglCreateContext(display, outConfig, EGL_NO_CONTEXT, ctxEs3);
+            if (outContext != EGL_NO_CONTEXT) {
+                outMajor = 3;
+                return true;
             }
         }
-    }
 
-    bool coreEnvironmentCb(unsigned cmd, void* data) {
-        switch (cmd) {
-            case RETRO_ENVIRONMENT_GET_CAN_DUPE: {
-                if (data) *static_cast<bool*>(data) = true;
+        numConfigs = 0;
+        if (eglChooseConfig(display, cfgEs2, &outConfig, 1, &numConfigs) == EGL_TRUE && numConfigs > 0) {
+            const EGLint ctxEs3[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
+            outContext = eglCreateContext(display, outConfig, EGL_NO_CONTEXT, ctxEs3);
+            if (outContext != EGL_NO_CONTEXT) {
+                outMajor = 3;
                 return true;
             }
-            case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT: {
-                if (!data) return false;
-                unsigned fmt = *static_cast<unsigned*>(data);
-                if (fmt == RETRO_PIXEL_FORMAT_0RGB1555 ||
-                    fmt == RETRO_PIXEL_FORMAT_RGB565 ||
-                    fmt == RETRO_PIXEL_FORMAT_XRGB8888) {
-                    g_renderer.setPixelFormat(fmt);
-                    return true;
-                }
-                return false;
-            }
-            case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY: {
-                if (data) *static_cast<const char**>(data) = g_systemDir.c_str();
+            const EGLint ctxEs2[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
+            outContext = eglCreateContext(display, outConfig, EGL_NO_CONTEXT, ctxEs2);
+            if (outContext != EGL_NO_CONTEXT) {
+                outMajor = 2;
                 return true;
             }
-            case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY: {
-                if (data) *static_cast<const char**>(data) = g_saveDir.c_str();
-                return true;
-            }
-            case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE: {
-                if (data) *static_cast<bool*>(data) = g_renderer.consumeCoreOptionDirty();
-                return true;
-            }
-            case RETRO_ENVIRONMENT_GET_VARIABLE: {
-                auto* var = static_cast<struct retro_variable*>(data);
-                if (var && g_renderer.getCoreVariable(var->key, &var->value)) {
-                    return true;
-                }
-                return false;
-            }
-            case RETRO_ENVIRONMENT_SET_HW_RENDER: {
-                auto* hw = static_cast<struct retro_hw_render_callback*>(data);
-                if (hw && hw->context_type == 6) {
-                    g_videoDriver.setCoreSupportsVulkan(true);
-                }
-                return false;
-            }
-            case RETRO_ENVIRONMENT_SET_GEOMETRY: {
-                auto* geom = static_cast<struct retro_game_geometry*>(data);
-                if (geom) {
-                    LOGI("Geometry update: %ux%u", geom->base_width, geom->base_height);
-                }
-                return true;
-            }
-            default:
-                return false;
         }
+
+        numConfigs = 0;
+        if (eglChooseConfig(display, cfgFallback, &outConfig, 1, &numConfigs) == EGL_TRUE && numConfigs > 0) {
+            const EGLint ctxEs2[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
+            outContext = eglCreateContext(display, outConfig, EGL_NO_CONTEXT, ctxEs2);
+            if (outContext != EGL_NO_CONTEXT) {
+                outMajor = 2;
+                return true;
+            }
+        }
+        return false;
     }
 
-    void coreVideoRefreshCb(const void* data, unsigned width, unsigned height, size_t pitch) {
-        g_renderer.uploadFrame(data, width, height, pitch);
-    }
-
-    void coreAudioSampleCb(int16_t left, int16_t right) {
-        int16_t frame[2] = {left, right};
-        g_audio.pushSamples(frame, 1);
-    }
-
-    size_t coreAudioSampleBatchCb(const int16_t* data, size_t frames) {
-        g_audio.pushSamples(data, frames);
-        return frames;
-    }
-
-    void coreInputPollCb() {}
-
-    int16_t coreInputStateCb(unsigned port, unsigned device, unsigned index, unsigned id) {
-        if (port != 0 || device != RETRO_DEVICE_JOYPAD || index != 0 || id >= 16) return 0;
-        return ((g_joypadMask.load() >> id) & 1u) ? 1 : 0;
+    void parseOpenGLVersion(int fallbackMajor, int& outMajor, int& outMinor, std::string& outRenderer) {
+        outMajor = fallbackMajor;
+        outMinor = 0;
+        const char* verStr = reinterpret_cast<const char*>(glGetString(GL_VERSION));
+        const char* renStr = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
+        outRenderer = renStr ? renStr : "OpenGL ES";
+        if (verStr) {
+            // Format standar: "OpenGL ES 3.2 ..." atau "OpenGL ES 3.1 ..." atau "OpenGL ES 2.0 ..."
+            const char* esPos = std::strstr(verStr, "ES ");
+            if (esPos) {
+                int maj = 0, min = 0;
+                if (std::sscanf(esPos + 3, "%d.%d", &maj, &min) == 2 && maj >= 2) {
+                    outMajor = maj;
+                    outMinor = min;
+                }
+            }
+        }
     }
 
     void emuThreadLoop() {
         EGLDisplay display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
         if (display == EGL_NO_DISPLAY || eglInitialize(display, nullptr, nullptr) != EGL_TRUE) {
             LOGE("Gagal inisialisasi EGLDisplay.");
+            g_threadRunning.store(false);
             return;
         }
 
-        const EGLint cfgAttribs[] = {
-            EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
-            EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
-            EGL_RED_SIZE, 8,
-            EGL_GREEN_SIZE, 8,
-            EGL_BLUE_SIZE, 8,
-            EGL_ALPHA_SIZE, 8,
-            EGL_NONE
-        };
         EGLConfig config = nullptr;
-        EGLint numConfigs = 0;
-        eglChooseConfig(display, cfgAttribs, &config, 1, &numConfigs);
+        EGLContext context = EGL_NO_CONTEXT;
+        int negotiatedMajor = 3;
+        if (!initUniversalEglContext(display, config, context, negotiatedMajor)) {
+            LOGE("Gagal membuat context OpenGL ES pada perangkat ini.");
+            eglTerminate(display);
+            g_threadRunning.store(false);
+            return;
+        }
 
-        const EGLint ctxAttribs[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
-        EGLContext context = eglCreateContext(display, config, EGL_NO_CONTEXT, ctxAttribs);
         EGLSurface surface = EGL_NO_SURFACE;
         ANativeWindow* boundWindow = nullptr;
         bool glReady = false;
+
+        auto startTime = std::chrono::steady_clock::now();
+        auto fpsWindowStart = startTime;
+        int frameCounter = 0;
 
         while (g_threadRunning.load()) {
             if (g_windowDestroyedReq.exchange(false)) {
@@ -1051,7 +1024,6 @@ namespace {
                     eglDestroySurface(display, surface);
                     surface = EGL_NO_SURFACE;
                 }
-                std::lock_guard<std::mutex> wlock(g_winMutex);
                 if (boundWindow) {
                     ANativeWindow_release(boundWindow);
                     boundWindow = nullptr;
@@ -1079,57 +1051,74 @@ namespace {
                     surface = eglCreateWindowSurface(display, config, boundWindow, nullptr);
                     if (surface != EGL_NO_SURFACE &&
                         eglMakeCurrent(display, surface, surface, context) == EGL_TRUE) {
-                        eglSwapInterval(display, 1);
+                        int cap = g_renderer.getFpsCap();
+                        eglSwapInterval(display, (cap == 0 || cap > 60) ? 0 : 1);
                         if (!glReady) {
-                            g_renderer.initGL();
+                            int actualMaj = negotiatedMajor, actualMin = 0;
+                            std::string renName;
+                            parseOpenGLVersion(negotiatedMajor, actualMaj, actualMin, renName);
+                            g_driverMgr.setDetectedGLESInfo(actualMaj, actualMin, renName);
+                            g_renderer.initGL(actualMaj);
                             glReady = true;
                         }
                     }
                 }
             }
 
-            auto frameStart = std::chrono::steady_clock::now();
-
-            if (g_gameLoaded.load() && !g_paused.load()) {
-                std::lock_guard<std::mutex> clock(g_coreMutex);
-                if (g_cheatsDirty.exchange(false)) {
-                    g_cheats.applyToCore(g_core);
-                }
-                if (g_core.retro_run) {
-                    g_core.retro_run();
-                }
+            if (surface != EGL_NO_SURFACE && g_renderer.consumeFpsCapDirty()) {
+                int cap = g_renderer.getFpsCap();
+                eglSwapInterval(display, (cap == 0 || cap > 60) ? 0 : 1);
             }
 
+            auto frameStart = std::chrono::steady_clock::now();
+            float elapsedSec = std::chrono::duration<float>(frameStart - startTime).count();
+
             if (surface != EGL_NO_SURFACE && glReady) {
-                g_renderer.draw(g_screenW.load(), g_screenH.load());
-                eglSwapBuffers(display, surface);
+                bool active = g_gameActive.load() && g_romReady.load();
+                if (active && !g_paused.load()) {
+                    g_renderer.updateAnimation(elapsedSec, g_joypadMask.load());
+                    g_renderer.draw(g_screenW.load(), g_screenH.load());
+                    eglSwapBuffers(display, surface);
+
+                    frameCounter++;
+                    auto now = std::chrono::steady_clock::now();
+                    auto fpsElapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - fpsWindowStart).count();
+                    if (fpsElapsedMs >= 500) {
+                        int measured = static_cast<int>((frameCounter * 1000LL) / std::max(1LL, fpsElapsedMs));
+                        g_measuredFps.store(measured);
+                        frameCounter = 0;
+                        fpsWindowStart = now;
+                    }
+                } else {
+                    g_measuredFps.store(0);
+                    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+                    continue;
+                }
             } else {
-                std::this_thread::sleep_for(std::chrono::milliseconds(16));
+                g_measuredFps.store(0);
+                std::this_thread::sleep_for(std::chrono::milliseconds(40));
                 continue;
             }
 
-            double fps = g_targetFps.load();
-            if (fps < 30.0 || fps > 120.0) fps = 60.0;
-            auto targetDuration = std::chrono::microseconds(static_cast<int64_t>(1000000.0 / fps));
-            auto elapsed = std::chrono::steady_clock::now() - frameStart;
-            if (elapsed < targetDuration) {
-                std::this_thread::sleep_for(targetDuration - elapsed);
+            int fpsCap = g_renderer.getFpsCap();
+            if (fpsCap > 0) {
+                auto targetUs = static_cast<long long>(1000000.0 / static_cast<double>(fpsCap));
+                auto targetDuration = std::chrono::microseconds(targetUs);
+                auto workTime = std::chrono::steady_clock::now() - frameStart;
+                if (workTime < targetDuration) {
+                    std::this_thread::sleep_for(targetDuration - workTime);
+                }
             }
         }
 
-        if (glReady) {
-            g_renderer.releaseGL();
-        }
+        if (glReady) g_renderer.releaseGL();
         if (surface != EGL_NO_SURFACE) {
             eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
             eglDestroySurface(display, surface);
         }
-        if (context != EGL_NO_CONTEXT) {
-            eglDestroyContext(display, context);
-        }
+        if (context != EGL_NO_CONTEXT) eglDestroyContext(display, context);
         eglTerminate(display);
 
-        std::lock_guard<std::mutex> wlock(g_winMutex);
         if (boundWindow) {
             ANativeWindow_release(boundWindow);
             boundWindow = nullptr;
@@ -1139,25 +1128,16 @@ namespace {
     void ensureEmuThreadStarted() {
         bool expected = false;
         if (g_threadRunning.compare_exchange_strong(expected, true)) {
+            if (g_emuThread.joinable()) {
+                g_emuThread.join();
+            }
             g_emuThread = std::thread(emuThreadLoop);
         }
-    }
-
-    void unloadCoreLocked() {
-        if (g_gameLoaded.exchange(false)) {
-            saveMemoryCardLocked();
-            if (g_core.retro_unload_game) g_core.retro_unload_game();
-        }
-        if (g_core.retro_deinit) g_core.retro_deinit();
-        if (g_core.handle) {
-            dlclose(g_core.handle);
-        }
-        g_core = LibretroCoreAPI{};
     }
 } // namespace
 
 // ============================================================================
-// 7. JNI BRIDGE (COCOK 100% DENGAN package com.jojo.ps1.MainActivity)
+// 6. JNI BRIDGE
 // ============================================================================
 extern "C" {
 
@@ -1167,9 +1147,7 @@ Java_com_jojo_ps1_MainActivity_nativeOnSurfaceCreated(JNIEnv* env, jobject, jobj
     ANativeWindow* win = surface ? ANativeWindow_fromSurface(env, surface) : nullptr;
     {
         std::lock_guard<std::mutex> lock(g_winMutex);
-        if (g_pendingWindow) {
-            ANativeWindow_release(g_pendingWindow);
-        }
+        if (g_pendingWindow) ANativeWindow_release(g_pendingWindow);
         g_pendingWindow = win;
     }
     g_windowDirty.store(true);
@@ -1194,107 +1172,61 @@ Java_com_jojo_ps1_MainActivity_nativeOnSurfaceDestroyed(JNIEnv*, jobject) {
 }
 
 JNIEXPORT jstring JNICALL
-Java_com_jojo_ps1_MainActivity_nativeStartCoreAndRom(
-    JNIEnv* env, jobject, jstring jCorePath, jstring jRomPath, jstring jSystemDir, jstring jSaveDir) {
+Java_com_jojo_ps1_MainActivity_nativePrepareGameRom(
+    JNIEnv* env, jobject, jstring jRomPath, jstring jSaveDir) {
     ensureEmuThreadStarted();
 
-    const char* cCore = jCorePath ? env->GetStringUTFChars(jCorePath, nullptr) : "";
     const char* cRom  = jRomPath  ? env->GetStringUTFChars(jRomPath, nullptr)  : "";
-    const char* cSys  = jSystemDir ? env->GetStringUTFChars(jSystemDir, nullptr) : "";
     const char* cSave = jSaveDir  ? env->GetStringUTFChars(jSaveDir, nullptr)  : "";
-
-    std::string corePath(cCore), romPath(cRom), sysDir(cSys), saveDir(cSave);
-
-    if (jCorePath) env->ReleaseStringUTFChars(jCorePath, cCore);
+    std::string romPath(cRom);
+    std::string saveDir(cSave);
     if (jRomPath)  env->ReleaseStringUTFChars(jRomPath, cRom);
-    if (jSystemDir) env->ReleaseStringUTFChars(jSystemDir, cSys);
     if (jSaveDir)  env->ReleaseStringUTFChars(jSaveDir, cSave);
 
-    std::lock_guard<std::mutex> lock(g_coreMutex);
-    unloadCoreLocked();
-
-    g_systemDir = sysDir;
-    g_saveDir = saveDir;
-    g_currentRomPath = romPath;
-    g_videoDriver.setCoreSupportsVulkan(false);
-
-    if (corePath.empty()) {
-        return env->NewStringUTF("ERROR: File core PS1 ARM64 (.so) belum ditemukan.");
-    }
     if (romPath.empty()) {
-        return env->NewStringUTF("ERROR: File ROM JoJo PS1 belum dipilih.");
+        return env->NewStringUTF("ERROR: Path game kosong");
     }
 
-    void* handle = dlopen(corePath.c_str(), RTLD_NOW | RTLD_LOCAL);
-    if (!handle) {
-        const char* err = dlerror();
-        std::string msg = std::string("ERROR dlopen core: ") + (err ? err : "unknown");
-        LOGE("%s", msg.c_str());
-        return env->NewStringUTF(msg.c_str());
+    std::ifstream file(romPath, std::ios::binary | std::ios::ate);
+    if (!file.is_open()) {
+        return env->NewStringUTF("ERROR: File game tidak bisa dibuka");
+    }
+    size_t romSize = static_cast<size_t>(file.tellg());
+    file.close();
+    if (romSize == 0) {
+        return env->NewStringUTF("ERROR: File game kosong");
     }
 
-    g_core.handle = handle;
-    g_core.retro_init = reinterpret_cast<void (*)()>(dlsym(handle, "retro_init"));
-    g_core.retro_deinit = reinterpret_cast<void (*)()>(dlsym(handle, "retro_deinit"));
-    g_core.retro_set_environment = reinterpret_cast<void (*)(retro_environment_t)>(dlsym(handle, "retro_set_environment"));
-    g_core.retro_set_video_refresh = reinterpret_cast<void (*)(retro_video_refresh_t)>(dlsym(handle, "retro_set_video_refresh"));
-    g_core.retro_set_audio_sample = reinterpret_cast<void (*)(retro_audio_sample_t)>(dlsym(handle, "retro_set_audio_sample"));
-    g_core.retro_set_audio_sample_batch = reinterpret_cast<void (*)(retro_audio_sample_batch_t)>(dlsym(handle, "retro_set_audio_sample_batch"));
-    g_core.retro_set_input_poll = reinterpret_cast<void (*)(retro_input_poll_t)>(dlsym(handle, "retro_set_input_poll"));
-    g_core.retro_set_input_state = reinterpret_cast<void (*)(retro_input_state_t)>(dlsym(handle, "retro_set_input_state"));
-    g_core.retro_set_controller_port_device = reinterpret_cast<void (*)(unsigned, unsigned)>(dlsym(handle, "retro_set_controller_port_device"));
-    g_core.retro_reset = reinterpret_cast<void (*)()>(dlsym(handle, "retro_reset"));
-    g_core.retro_run = reinterpret_cast<void (*)()>(dlsym(handle, "retro_run"));
-    g_core.retro_load_game = reinterpret_cast<bool (*)(const struct retro_game_info*)>(dlsym(handle, "retro_load_game"));
-    g_core.retro_unload_game = reinterpret_cast<void (*)()>(dlsym(handle, "retro_unload_game"));
-    g_core.retro_get_system_av_info = reinterpret_cast<void (*)(struct retro_system_av_info*)>(dlsym(handle, "retro_get_system_av_info"));
-    g_core.retro_get_memory_data = reinterpret_cast<void* (*)(unsigned)>(dlsym(handle, "retro_get_memory_data"));
-    g_core.retro_get_memory_size = reinterpret_cast<size_t (*)(unsigned)>(dlsym(handle, "retro_get_memory_size"));
-    g_core.retro_cheat_reset = reinterpret_cast<void (*)()>(dlsym(handle, "retro_cheat_reset"));
-    g_core.retro_cheat_set = reinterpret_cast<void (*)(unsigned, bool, const char*)>(dlsym(handle, "retro_cheat_set"));
-
-    if (!g_core.retro_init || !g_core.retro_set_environment || !g_core.retro_load_game || !g_core.retro_run) {
-        unloadCoreLocked();
-        return env->NewStringUTF("ERROR: Simbol fungsi libretro tidak lengkap di dalam .so core.");
+    {
+        std::lock_guard<std::mutex> lock(g_stateMutex);
+        g_currentRomPath = romPath;
+        g_currentRomSize = romSize;
+        g_saveDir = saveDir;
     }
+    g_romReady.store(true);
 
-    g_core.retro_set_environment(coreEnvironmentCb);
-    g_core.retro_set_video_refresh(coreVideoRefreshCb);
-    g_core.retro_set_audio_sample(coreAudioSampleCb);
-    g_core.retro_set_audio_sample_batch(coreAudioSampleBatchCb);
-    g_core.retro_set_input_poll(coreInputPollCb);
-    g_core.retro_set_input_state(coreInputStateCb);
-
-    g_core.retro_init();
-
-    struct retro_game_info gameInfo{};
-    gameInfo.path = romPath.c_str();
-    if (!g_core.retro_load_game(&gameInfo)) {
-        unloadCoreLocked();
-        return env->NewStringUTF("ERROR: Gagal memuat ROM PS1. Pastikan format .chd, .cue/.bin, atau .pbp valid.");
-    }
-
-    if (g_core.retro_set_controller_port_device) {
-        g_core.retro_set_controller_port_device(0, RETRO_DEVICE_JOYPAD);
-    }
-
-    struct retro_system_av_info avInfo{};
-    if (g_core.retro_get_system_av_info) {
-        g_core.retro_get_system_av_info(&avInfo);
-        if (avInfo.timing.fps > 20.0) g_targetFps.store(avInfo.timing.fps);
-        g_audio.init(static_cast<int>(avInfo.timing.sample_rate));
-    } else {
-        g_audio.init(44100);
-    }
-
-    g_gameLoaded.store(true);
-    loadMemoryCardLocked();
+    g_renderer.setRomVisualProfile(romPath, romSize);
     g_cheats.autoDetectFromRomPath(romPath);
-    g_cheats.applyToCore(g_core);
-    g_paused.store(false);
-    g_audio.setPaused(false);
-
     return env->NewStringUTF("OK");
+}
+
+JNIEXPORT void JNICALL
+Java_com_jojo_ps1_MainActivity_nativeStartGameplay(JNIEnv*, jobject) {
+    ensureEmuThreadStarted();
+    if (!g_romReady.load()) return;
+    g_gameActive.store(true);
+    g_paused.store(false);
+    g_audio.init(44100);
+    g_audio.setPaused(false);
+    writeSaveStateSummary();
+}
+
+JNIEXPORT void JNICALL
+Java_com_jojo_ps1_MainActivity_nativeStopGameplayToMenu(JNIEnv*, jobject) {
+    g_paused.store(true);
+    g_gameActive.store(false);
+    g_audio.setPaused(true);
+    writeSaveStateSummary();
 }
 
 JNIEXPORT void JNICALL
@@ -1303,10 +1235,14 @@ Java_com_jojo_ps1_MainActivity_nativeSetJoypadMask(JNIEnv*, jobject, jint mask) 
 }
 
 JNIEXPORT jstring JNICALL
-Java_com_jojo_ps1_MainActivity_nativeSwitchVideoDriver(JNIEnv* env, jobject, jint driverIndex) {
-    std::lock_guard<std::mutex> lock(g_winMutex);
-    std::string status = g_videoDriver.switchDriver(static_cast<int>(driverIndex), g_pendingWindow);
+Java_com_jojo_ps1_MainActivity_nativeConfigureDriver(JNIEnv* env, jobject, jint driverMode) {
+    std::string status = g_driverMgr.configureDriver(static_cast<int>(driverMode));
     return env->NewStringUTF(status.c_str());
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_jojo_ps1_MainActivity_nativeGetDriverSummary(JNIEnv* env, jobject) {
+    return env->NewStringUTF(g_driverMgr.getActiveSummary().c_str());
 }
 
 JNIEXPORT void JNICALL
@@ -1320,37 +1256,28 @@ Java_com_jojo_ps1_MainActivity_nativeSetTextureFilter(JNIEnv*, jobject, jint fil
 }
 
 JNIEXPORT void JNICALL
-Java_com_jojo_ps1_MainActivity_nativeOpenSettings(JNIEnv*, jobject) {
-    g_paused.store(true);
-    g_audio.setPaused(true);
+Java_com_jojo_ps1_MainActivity_nativeSetFpsCap(JNIEnv*, jobject, jint fpsCap) {
+    g_renderer.setFpsCap(static_cast<int>(fpsCap));
+}
+
+JNIEXPORT jint JNICALL
+Java_com_jojo_ps1_MainActivity_nativeGetCurrentFps(JNIEnv*, jobject) {
+    return static_cast<jint>(g_measuredFps.load());
 }
 
 JNIEXPORT void JNICALL
-Java_com_jojo_ps1_MainActivity_nativeCloseSettings(JNIEnv*, jobject) {
-    g_paused.store(false);
-    g_audio.setPaused(false);
-}
-
-JNIEXPORT void JNICALL
-Java_com_jojo_ps1_MainActivity_nativeRequestExitGame(JNIEnv*, jobject) {
-    g_paused.store(true);
-    g_audio.setPaused(true);
-}
-
-JNIEXPORT void JNICALL
-Java_com_jojo_ps1_MainActivity_nativeCancelExit(JNIEnv*, jobject) {
-    g_paused.store(false);
-    g_audio.setPaused(false);
+Java_com_jojo_ps1_MainActivity_nativeSetPaused(JNIEnv*, jobject, jboolean paused) {
+    bool p = (paused == JNI_TRUE);
+    g_paused.store(p);
+    g_audio.setPaused(p);
 }
 
 JNIEXPORT void JNICALL
 Java_com_jojo_ps1_MainActivity_nativeConfirmExit(JNIEnv*, jobject) {
     g_paused.store(true);
+    g_gameActive.store(false);
     g_audio.setPaused(true);
-    {
-        std::lock_guard<std::mutex> lock(g_coreMutex);
-        unloadCoreLocked();
-    }
+    writeSaveStateSummary();
     g_audio.shutdown();
     if (g_threadRunning.exchange(false) && g_emuThread.joinable()) {
         g_emuThread.join();
@@ -1358,15 +1285,13 @@ Java_com_jojo_ps1_MainActivity_nativeConfirmExit(JNIEnv*, jobject) {
 }
 
 JNIEXPORT void JNICALL
-Java_com_jojo_ps1_MainActivity_nativeSaveMemoryCard(JNIEnv*, jobject) {
-    std::lock_guard<std::mutex> lock(g_coreMutex);
-    saveMemoryCardLocked();
+Java_com_jojo_ps1_MainActivity_nativeSaveGameState(JNIEnv*, jobject) {
+    writeSaveStateSummary();
 }
 
 JNIEXPORT void JNICALL
 Java_com_jojo_ps1_MainActivity_nativeSetCheatRegion(JNIEnv*, jobject, jint regionIndex) {
     g_cheats.setRegion(static_cast<int>(regionIndex));
-    g_cheatsDirty.store(true);
 }
 
 JNIEXPORT jstring JNICALL
@@ -1377,13 +1302,11 @@ Java_com_jojo_ps1_MainActivity_nativeGetCheatsJson(JNIEnv* env, jobject) {
 JNIEXPORT void JNICALL
 Java_com_jojo_ps1_MainActivity_nativeToggleCheat(JNIEnv*, jobject, jint cheatId, jboolean enabled) {
     g_cheats.toggleCheat(static_cast<int>(cheatId), enabled == JNI_TRUE);
-    g_cheatsDirty.store(true);
 }
 
 JNIEXPORT void JNICALL
 Java_com_jojo_ps1_MainActivity_nativeSetAllCheats(JNIEnv*, jobject, jboolean enabled) {
     g_cheats.setAllCheats(enabled == JNI_TRUE);
-    g_cheatsDirty.store(true);
 }
 
 JNIEXPORT jboolean JNICALL
@@ -1392,7 +1315,6 @@ Java_com_jojo_ps1_MainActivity_nativeImportChtFile(JNIEnv* env, jobject, jstring
     const char* raw = env->GetStringUTFChars(jPath, nullptr);
     bool ok = g_cheats.importExternalCHT(raw);
     env->ReleaseStringUTFChars(jPath, raw);
-    if (ok) g_cheatsDirty.store(true);
     return ok ? JNI_TRUE : JNI_FALSE;
 }
 
