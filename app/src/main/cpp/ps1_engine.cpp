@@ -3,6 +3,8 @@
 #include <cstring>
 #include <cctype>
 #include <algorithm>
+#include <chrono>
+#include <thread>
 #include <fstream>
 #include <vector>
 #include <mutex>
@@ -18,6 +20,11 @@ struct retro_game_info {
     const void* data;
     size_t size;
     const char* meta;
+};
+
+struct retro_variable {
+    const char* key;
+    const char* value;
 };
 
 struct retro_system_av_info {
@@ -67,12 +74,14 @@ static std::mutex g_fbMutex;
 
 static uint16_t g_padMask = 0xFFFF;
 static std::string g_saveBaseDir;
+static std::string g_biosDir;
 static std::string g_sysDir;
 static std::string g_memcard1Path;
-static int g_pixelFormat = 0; // 0 = 0RGB1555, 1 = XRGB8888, 2 = RGB565
+static int g_pixelFormat = 0;
 static bool g_coreReady = false;
 static int g_autoSaveCounter = 0;
 
+// Audio OpenSL ES dengan Staging Buffer 1024-frame x 8 slot (~185ms cushion)
 static SLObjectItf g_slEngineObj = nullptr;
 static SLEngineItf g_slEngine = nullptr;
 static SLObjectItf g_slOutputMix = nullptr;
@@ -80,8 +89,11 @@ static SLObjectItf g_slPlayerObj = nullptr;
 static SLPlayItf g_slPlay = nullptr;
 static SLAndroidSimpleBufferQueueItf g_slBufQueue = nullptr;
 static constexpr int AUDIO_SLOTS = 8;
-static int16_t g_audioBuf[AUDIO_SLOTS][2048];
+static constexpr size_t AUDIO_CHUNK_SAMPLES = 2048;
+static int16_t g_audioBuf[AUDIO_SLOTS][AUDIO_CHUNK_SAMPLES];
 static int g_audioBufIdx = 0;
+static int16_t g_audioStage[AUDIO_CHUNK_SAMPLES];
+static size_t g_audioStageCount = 0;
 
 static void initAudio(int sampleRate) {
     if (g_slEngineObj) return;
@@ -138,12 +150,35 @@ static void shutdownAudio() {
         g_slEngine = nullptr;
     }
     g_audioBufIdx = 0;
+    g_audioStageCount = 0;
+}
+
+static const char* getCoreOptionValue(const char* key) {
+    if (!key) return nullptr;
+    if (std::strcmp(key, "pcsx_rearmed_drc") == 0) return "enabled";
+    if (std::strcmp(key, "pcsx_rearmed_bios") == 0) return "auto";
+    if (std::strcmp(key, "pcsx_rearmed_region") == 0) return "auto";
+    if (std::strcmp(key, "pcsx_rearmed_frameskip") == 0) return "0";
+    if (std::strcmp(key, "pcsx_rearmed_duping_enable") == 0) return "off";
+    if (std::strcmp(key, "pcsx_rearmed_async_cd") == 0) return "async";
+    if (std::strcmp(key, "pcsx_rearmed_spu_reverb") == 0) return "enabled";
+    if (std::strcmp(key, "pcsx_rearmed_spu_interpolation") == 0) return "simple";
+    if (std::strcmp(key, "pcsx_rearmed_gpu_unai_blending") == 0) return "enabled";
+    if (std::strcmp(key, "pcsx_rearmed_gpu_unai_lighting") == 0) return "enabled";
+    if (std::strcmp(key, "pcsx_rearmed_gpu_unai_fast_lighting") == 0) return "disabled";
+    if (std::strcmp(key, "pcsx_rearmed_gpu_unai_ilace_force") == 0) return "disabled";
+    if (std::strcmp(key, "pcsx_rearmed_gpu_unai_pixel_skip") == 0) return "disabled";
+    if (std::strcmp(key, "pcsx_rearmed_gpu_unai_scale_hires") == 0) return "disabled";
+    if (std::strcmp(key, "pcsx_rearmed_nosmccheck") == 0) return "disabled";
+    if (std::strcmp(key, "pcsx_rearmed_gteregsunneeded") == 0) return "disabled";
+    if (std::strcmp(key, "pcsx_rearmed_nogteflags") == 0) return "disabled";
+    return nullptr;
 }
 
 static bool cbEnvironment(unsigned cmd, void* data) {
     switch (cmd) {
         case 3:  // RETRO_ENVIRONMENT_GET_CAN_DUPE
-            if (data) *static_cast<bool*>(data) = true;
+            if (data) *static_cast<bool*>(data) = false;
             return true;
         case 8:  // RETRO_ENVIRONMENT_SET_PERFORMANCE_LEVEL
         case 11: // RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS
@@ -159,9 +194,24 @@ static bool cbEnvironment(unsigned cmd, void* data) {
                 }
             }
             return false;
-        case 9:  // RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY
-        case 31: // RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY
+        case 9:  // RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY (Lokasi file BIOS PS1)
+            if (data) *static_cast<const char**>(data) = g_biosDir.c_str();
+            return true;
+        case 31: // RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY (Lokasi Memory Card)
             if (data) *static_cast<const char**>(data) = g_sysDir.c_str();
+            return true;
+        case 15: // RETRO_ENVIRONMENT_GET_VARIABLE
+            if (data) {
+                auto* var = static_cast<retro_variable*>(data);
+                const char* val = getCoreOptionValue(var->key);
+                if (val) {
+                    var->value = val;
+                    return true;
+                }
+            }
+            return false;
+        case 17: // RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE
+            if (data) *static_cast<bool*>(data) = false;
             return true;
         default:
             return false;
@@ -213,13 +263,24 @@ static void cbVideoRefresh(const void* data, unsigned width, unsigned height, si
 static void cbAudioSample(int16_t, int16_t) {}
 
 static size_t cbAudioSampleBatch(const int16_t* data, size_t frames) {
-    if (g_slBufQueue && data && frames > 0) {
-        SLAndroidSimpleBufferQueueState state{};
-        if ((*g_slBufQueue)->GetState(g_slBufQueue, &state) == SL_RESULT_SUCCESS && state.count < AUDIO_SLOTS) {
-            size_t samples = std::min<size_t>(frames * 2, 2048);
-            std::memcpy(g_audioBuf[g_audioBufIdx], data, samples * sizeof(int16_t));
-            (*g_slBufQueue)->Enqueue(g_slBufQueue, g_audioBuf[g_audioBufIdx], samples * sizeof(int16_t));
-            g_audioBufIdx = (g_audioBufIdx + 1) % AUDIO_SLOTS;
+    if (!g_slBufQueue || !data || frames == 0) return frames;
+    size_t totalSamples = frames * 2;
+    size_t offset = 0;
+    while (offset < totalSamples) {
+        size_t space = AUDIO_CHUNK_SAMPLES - g_audioStageCount;
+        size_t toCopy = std::min(space, totalSamples - offset);
+        std::memcpy(g_audioStage + g_audioStageCount, data + offset, toCopy * sizeof(int16_t));
+        g_audioStageCount += toCopy;
+        offset += toCopy;
+
+        if (g_audioStageCount == AUDIO_CHUNK_SAMPLES) {
+            SLAndroidSimpleBufferQueueState state{};
+            if ((*g_slBufQueue)->GetState(g_slBufQueue, &state) == SL_RESULT_SUCCESS && state.count < AUDIO_SLOTS) {
+                std::memcpy(g_audioBuf[g_audioBufIdx], g_audioStage, AUDIO_CHUNK_SAMPLES * sizeof(int16_t));
+                (*g_slBufQueue)->Enqueue(g_slBufQueue, g_audioBuf[g_audioBufIdx], AUDIO_CHUNK_SAMPLES * sizeof(int16_t));
+                g_audioBufIdx = (g_audioBufIdx + 1) % AUDIO_SLOTS;
+            }
+            g_audioStageCount = 0;
         }
     }
     return frames;
@@ -280,9 +341,11 @@ std::string ps1_init(const std::string& romPath, const std::string& saveBaseDir)
     if (g_coreReady) ps1_shutdown();
 
     g_saveBaseDir = saveBaseDir;
+    g_biosDir = saveBaseDir + "/bios";
     g_sysDir = saveBaseDir + "/saves";
     g_memcard1Path = g_sysDir + "/memcard1.mcr";
     g_pixelFormat = 0;
+    g_audioStageCount = 0;
 
     if (!g_coreHandle) {
         g_coreHandle = dlopen("libpcsx_core.so", RTLD_LAZY);
@@ -321,21 +384,24 @@ std::string ps1_init(const std::string& romPath, const std::string& saveBaseDir)
     p_retro_set_input_state(cbInputState);
     p_retro_init();
 
-    // Otomatis buat file .cue jika user meng-import file .bin tunggal
+    // Otomatis buat file .cue jika ROM berupa .bin tunggal
     std::string effectivePath = romPath;
     if (effectivePath.size() >= 4) {
         std::string ext = effectivePath.substr(effectivePath.size() - 4);
         for (auto& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         if (ext == ".bin") {
-            size_t slash = effectivePath.find_last_of("/\\");
+            size_t slash = effectivePath.find_last_of("/\");
             std::string dir = (slash != std::string::npos) ? effectivePath.substr(0, slash + 1) : "";
             std::string fileOnly = (slash != std::string::npos) ? effectivePath.substr(slash + 1) : effectivePath;
             std::string cuePath = dir + "auto_disc.cue";
             std::ofstream cueOut(cuePath, std::ios::binary);
             if (cueOut.is_open()) {
-                cueOut << "FILE \"" << fileOnly << "\" BINARY\r\n";
-                cueOut << "  TRACK 01 MODE2/2352\r\n";
-                cueOut << "    INDEX 01 00:00:00\r\n";
+                cueOut << "FILE "" << fileOnly << "" BINARY
+";
+                cueOut << "  TRACK 01 MODE2/2352
+";
+                cueOut << "    INDEX 01 00:00:00
+";
                 cueOut.close();
                 effectivePath = cuePath;
             }
@@ -365,6 +431,20 @@ void ps1_set_pad_mask(uint16_t mask) {
 
 void ps1_step_frame() {
     if (!g_coreReady || !p_retro_run) return;
+
+    // Audio-Driven Sync: jaga antrean suara tetap ideal (~115ms) tanpa bentrok dengan VSync layar
+    if (g_slBufQueue) {
+        for (int wait = 0; wait < 8; ++wait) {
+            SLAndroidSimpleBufferQueueState state{};
+            if ((*g_slBufQueue)->GetState(g_slBufQueue, &state) != SL_RESULT_SUCCESS || state.count < 5) {
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+    } else {
+        std::this_thread::sleep_for(std::chrono::milliseconds(16));
+    }
+
     p_retro_run();
 
     if (++g_autoSaveCounter >= 300) {
