@@ -8,6 +8,8 @@
 #include <fstream>
 #include <vector>
 #include <mutex>
+#include <sys/stat.h>
+#include <dirent.h>
 #include <android/log.h>
 #include <SLES/OpenSLES.h>
 #include <SLES/OpenSLES_Android.h>
@@ -348,6 +350,45 @@ static void ps1_shutdown_locked() {
     shutdownAudio();
 }
 
+static void ensureDirRecursive(const std::string& path) {
+    if (path.empty()) return;
+    std::string cur;
+    for (size_t i = 0; i < path.size(); ++i) {
+        cur += path[i];
+        if (path[i] == '/' || i + 1 == path.size()) {
+            if (cur.size() > 1) {
+                mkdir(cur.c_str(), 0775);
+            }
+        }
+    }
+}
+
+static void normalizeBiosFilename(const std::string& biosDir) {
+    DIR* dir = opendir(biosDir.c_str());
+    if (!dir) return;
+    struct dirent* ent = nullptr;
+    while ((ent = readdir(dir)) != nullptr) {
+        std::string name = ent->d_name;
+        if (name == "." || name == "..") continue;
+        std::string lower = name;
+        for (auto& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (lower.rfind("scph", 0) == 0 && lower.size() >= 8 &&
+            lower.substr(lower.size() - 4) == ".bin" && name != lower) {
+            std::string srcPath = biosDir + "/" + name;
+            std::string dstPath = biosDir + "/" + lower;
+            std::ifstream check(dstPath, std::ios::binary);
+            if (!check.is_open()) {
+                std::ifstream in(srcPath, std::ios::binary);
+                std::ofstream out(dstPath, std::ios::binary);
+                if (in.is_open() && out.is_open()) {
+                    out << in.rdbuf();
+                }
+            }
+        }
+    }
+    closedir(dir);
+}
+
 std::string ps1_init(const std::string& romPath, const std::string& saveBaseDir) {
     std::lock_guard<std::mutex> lock(g_engineMutex);
     if (g_coreReady) ps1_shutdown_locked();
@@ -355,6 +396,10 @@ std::string ps1_init(const std::string& romPath, const std::string& saveBaseDir)
     g_saveBaseDir = saveBaseDir;
     g_biosDir = saveBaseDir + "/bios";
     g_sysDir = saveBaseDir + "/saves";
+    ensureDirRecursive(g_biosDir);
+    ensureDirRecursive(g_sysDir);
+    ensureDirRecursive(saveBaseDir + "/states");
+    normalizeBiosFilename(g_biosDir);
     g_memcard1Path = g_sysDir + "/memcard1.mcr";
     g_pixelFormat = 0;
     g_audioStageCount = 0;
