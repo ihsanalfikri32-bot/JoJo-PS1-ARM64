@@ -49,17 +49,39 @@ jobs:
           git clone --depth 1 https://github.com/libretro/pcsx_rearmed.git /tmp/pcsx_rearmed
           cd /tmp/pcsx_rearmed
 
-          COMMON_FLAGS="-O3 -fPIC -DNDEBUG -D__ANDROID__ -DANDROID -DHAVE_NEON -DUSE_NEON"
-          LINK_FLAGS="-shared -Wl,--version-script=link.T -Wl,--no-undefined -llog -lz -lm -ldl"
-
-          if ! make -j"$(nproc)" -f Makefile.libretro               platform=unix               ARCH=arm64               DYNAREC=ari64               CC="$CC_BIN"               CXX="$CXX_BIN"               AS="$CC_BIN"               LD="$CXX_BIN"               AR="$AR_BIN"               CFLAGS="$COMMON_FLAGS"               CXXFLAGS="$COMMON_FLAGS"               LDFLAGS="$LINK_FLAGS"; then
+          # Jangan timpa CFLAGS/LDFLAGS di CLI agar -DNO_CONFIG_H dan include path Makefile.libretro tetap aktif
+          if ! make -j"$(nproc)" -f Makefile.libretro \
+              platform=unix \
+              ARCH=arm64 \
+              DYNAREC=ari64 \
+              HAVE_NEON=0 \
+              CC="$CC_BIN" \
+              CXX="$CXX_BIN" \
+              AS="$CC_BIN" \
+              LD="$CXX_BIN" \
+              AR="$AR_BIN"; then
             echo "Fallback: membangun PCSX-ReARMed dengan mode C interpreter..."
-            make -f Makefile.libretro clean || true
-            make -j"$(nproc)" -f Makefile.libretro               platform=unix               ARCH=arm64               DYNAREC=0               CC="$CC_BIN"               CXX="$CXX_BIN"               AS="$CC_BIN"               LD="$CXX_BIN"               AR="$AR_BIN"               CFLAGS="$COMMON_FLAGS"               CXXFLAGS="$COMMON_FLAGS"               LDFLAGS="$LINK_FLAGS"
+            make -f Makefile.libretro platform=unix ARCH=arm64 clean || true
+            make -j"$(nproc)" -f Makefile.libretro \
+              platform=unix \
+              ARCH=arm64 \
+              DYNAREC=0 \
+              HAVE_NEON=0 \
+              CC="$CC_BIN" \
+              CXX="$CXX_BIN" \
+              AS="$CC_BIN" \
+              LD="$CXX_BIN" \
+              AR="$AR_BIN"
+          fi
+
+          SO_FILE=$(find . -maxdepth 1 -name "*libretro*.so" | head -n 1)
+          if [ -z "$SO_FILE" ]; then
+            echo "ERROR: File .so libretro tidak ditemukan setelah kompilasi."
+            exit 1
           fi
 
           mkdir -p "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a"
-          cp pcsx_rearmed_libretro.so "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libpcsx_rearmed.so"
+          cp "$SO_FILE" "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libpcsx_rearmed.so"
           "$TOOLCHAIN/llvm-strip" --strip-unneeded "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libpcsx_rearmed.so"
           ls -lh "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libpcsx_rearmed.so"
 
@@ -114,3 +136,4 @@ jobs:
           name: JoJo-PS1-ARM64-Full-APK
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+          
