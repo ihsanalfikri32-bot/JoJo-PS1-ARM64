@@ -65,6 +65,11 @@ Java_com_jojo_ps1_MainActivity_nativeLoadState(JNIEnv*, jobject) {
 }
 
 JNIEXPORT void JNICALL
+Java_com_jojo_ps1_MainActivity_nativeFlushSaves(JNIEnv*, jobject) {
+    ps1_flush_saves();
+}
+
+JNIEXPORT void JNICALL
 Java_com_jojo_ps1_MainActivity_nativeStop(JNIEnv*, jobject) {
     g_running = false;
     ps1_shutdown();

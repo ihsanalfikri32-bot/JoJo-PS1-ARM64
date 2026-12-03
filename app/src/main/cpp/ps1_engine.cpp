@@ -71,6 +71,7 @@ static std::vector<uint32_t> g_frameBuffer(640 * 480, 0xFF000000);
 static int g_fbWidth = 320;
 static int g_fbHeight = 240;
 static std::mutex g_fbMutex;
+static std::mutex g_engineMutex;
 
 static uint16_t g_padMask = 0xFFFF;
 static std::string g_saveBaseDir;
@@ -337,8 +338,19 @@ static void flushMemoryCardToDisk() {
     }
 }
 
+static void ps1_shutdown_locked() {
+    if (g_coreReady) {
+        flushMemoryCardToDisk();
+        if (p_retro_unload_game) p_retro_unload_game();
+        if (p_retro_deinit) p_retro_deinit();
+        g_coreReady = false;
+    }
+    shutdownAudio();
+}
+
 std::string ps1_init(const std::string& romPath, const std::string& saveBaseDir) {
-    if (g_coreReady) ps1_shutdown();
+    std::lock_guard<std::mutex> lock(g_engineMutex);
+    if (g_coreReady) ps1_shutdown_locked();
 
     g_saveBaseDir = saveBaseDir;
     g_biosDir = saveBaseDir + "/bios";
@@ -346,6 +358,7 @@ std::string ps1_init(const std::string& romPath, const std::string& saveBaseDir)
     g_memcard1Path = g_sysDir + "/memcard1.mcr";
     g_pixelFormat = 0;
     g_audioStageCount = 0;
+    g_autoSaveCounter = 0;
 
     if (!g_coreHandle) {
         g_coreHandle = dlopen("libpcsx_core.so", RTLD_LAZY);
@@ -408,7 +421,7 @@ std::string ps1_init(const std::string& romPath, const std::string& saveBaseDir)
     retro_game_info game{};
     game.path = effectivePath.c_str();
     if (!p_retro_load_game(&game)) {
-        p_retro_deinit();
+        if (p_retro_deinit) p_retro_deinit();
         return "Error: Core gagal membuka file ROM (" + effectivePath + ")";
     }
 
@@ -427,6 +440,7 @@ void ps1_set_pad_mask(uint16_t mask) {
 }
 
 void ps1_step_frame() {
+    std::lock_guard<std::mutex> lock(g_engineMutex);
     if (!g_coreReady || !p_retro_run) return;
 
     // Audio-Driven Sync: jaga antrean suara tetap ideal (~115ms) tanpa bentrok dengan VSync layar
@@ -458,6 +472,7 @@ const uint32_t* ps1_get_framebuffer(int& outWidth, int& outHeight) {
 }
 
 bool ps1_save_state(const std::string& statePath) {
+    std::lock_guard<std::mutex> lock(g_engineMutex);
     if (!g_coreReady || !p_retro_serialize_size || !p_retro_serialize) return false;
     flushMemoryCardToDisk();
     size_t sz = p_retro_serialize_size();
@@ -471,22 +486,26 @@ bool ps1_save_state(const std::string& statePath) {
 }
 
 bool ps1_load_state(const std::string& statePath) {
+    std::lock_guard<std::mutex> lock(g_engineMutex);
     if (!g_coreReady || !p_retro_unserialize) return false;
     std::ifstream in(statePath, std::ios::binary | std::ios::ate);
     if (!in.is_open()) return false;
     size_t sz = static_cast<size_t>(in.tellg());
+    if (sz == 0) return false;
     in.seekg(0, std::ios::beg);
     std::vector<uint8_t> buf(sz);
     in.read(reinterpret_cast<char*>(buf.data()), sz);
     return p_retro_unserialize(buf.data(), sz);
 }
 
-void ps1_shutdown() {
+void ps1_flush_saves() {
+    std::lock_guard<std::mutex> lock(g_engineMutex);
     if (g_coreReady) {
         flushMemoryCardToDisk();
-        if (p_retro_unload_game) p_retro_unload_game();
-        if (p_retro_deinit) p_retro_deinit();
-        g_coreReady = false;
     }
-    shutdownAudio();
+}
+
+void ps1_shutdown() {
+    std::lock_guard<std::mutex> lock(g_engineMutex);
+    ps1_shutdown_locked();
 }

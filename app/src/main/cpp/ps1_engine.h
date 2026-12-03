@@ -8,6 +8,7 @@ void ps1_step_frame();
 const uint32_t* ps1_get_framebuffer(int& outWidth, int& outHeight);
 bool ps1_save_state(const std::string& statePath);
 bool ps1_load_state(const std::string& statePath);
+void ps1_flush_saves();
 void ps1_shutdown();
 
 void gles3_init();
