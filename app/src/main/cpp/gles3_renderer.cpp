@@ -8,6 +8,8 @@ static GLuint g_program = 0;
 static GLuint g_texture = 0;
 static GLuint g_vao = 0;
 static GLuint g_vbo = 0;
+static int g_allocWidth = 0;
+static int g_allocHeight = 0;
 
 static const char* VERT_SHADER = R"(#version 300 es
 layout(location = 0) in vec2 aPos;
@@ -44,6 +46,9 @@ static GLuint compileShader(GLenum type, const char* src) {
 }
 
 void gles3_init() {
+    g_allocWidth = 0;
+    g_allocHeight = 0;
+
     GLuint vs = compileShader(GL_VERTEX_SHADER, VERT_SHADER);
     GLuint fs = compileShader(GL_FRAGMENT_SHADER, FRAG_SHADER);
     g_program = glCreateProgram();
@@ -79,6 +84,7 @@ void gles3_init() {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
 }
 
 void gles3_resize(int width, int height) {
@@ -94,12 +100,20 @@ void gles3_resize(int width, int height) {
 }
 
 void gles3_render_frame(const uint32_t* rgbaBuffer, int texWidth, int texHeight) {
-    glClearColor(0.03f, 0.03f, 0.05f, 1.0f);
+    glClearColor(0.02f, 0.02f, 0.04f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
 
     glUseProgram(g_program);
     glBindVertexArray(g_vao);
     glBindTexture(GL_TEXTURE_2D, g_texture);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, texWidth, texHeight, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgbaBuffer);
+
+    if (texWidth != g_allocWidth || texHeight != g_allocHeight) {
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, texWidth, texHeight, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgbaBuffer);
+        g_allocWidth = texWidth;
+        g_allocHeight = texHeight;
+    } else {
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, texWidth, texHeight, GL_RGBA, GL_UNSIGNED_BYTE, rgbaBuffer);
+    }
+
     glDrawArrays(GL_TRIANGLES, 0, 6);
 }
