@@ -54,15 +54,30 @@ public class SaveStorageManager {
         File baseDir = new File(Environment.getExternalStorageDirectory(), ROOT_FOLDER);
         File saveDir = new File(baseDir, "saves");
         File stateDir = new File(baseDir, "states");
+        File biosDir = new File(baseDir, "bios");
 
         if (!saveDir.exists() && !saveDir.mkdirs()) {
             throw new IOException("Gagal membuat folder save otomatis di perangkat.");
         }
         if (!stateDir.exists()) stateDir.mkdirs();
+        if (!biosDir.exists()) biosDir.mkdirs();
 
         createFormattedMemoryCard(new File(saveDir, "memcard1.mcr"));
         createFormattedMemoryCard(new File(saveDir, "memcard2.mcr"));
         return baseDir;
+    }
+
+    public static String getDetectedBiosName(File baseDir) {
+        if (baseDir == null) return null;
+        File biosDir = new File(baseDir, "bios");
+        File[] files = biosDir.listFiles();
+        if (files == null) return null;
+        for (File f : files) {
+            if (f.isFile() && f.length() == 524288) {
+                return f.getName();
+            }
+        }
+        return null;
     }
 
     private static void createFormattedMemoryCard(File mcrFile) throws IOException {
@@ -82,4 +97,4 @@ public class SaveStorageManager {
             fos.write(data);
         }
     }
-}
+            }
