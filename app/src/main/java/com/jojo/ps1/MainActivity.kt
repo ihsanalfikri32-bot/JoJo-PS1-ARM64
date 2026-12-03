@@ -28,6 +28,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var statusText: TextView
     private lateinit var playButton: Button
     private lateinit var importButton: Button
+    private lateinit var settingsButton: Button
     private lateinit var loadingBar: ProgressBar
     private val ioExecutor: ExecutorService = Executors.newSingleThreadExecutor()
 
@@ -44,15 +45,22 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setupSimpleUi()
+        setupLauncherUi()
+
+        val systemDir = File(filesDir, "system").apply { mkdirs() }
+        val saveDir = File(filesDir, "saves").apply { mkdirs() }
 
         try {
-            val biosOk = NativeCore.nativeInitCore()
-            if (biosOk) {
+            val coreReady = NativeCore.nativeInitCore(systemDir.absolutePath, saveDir.absolutePath)
+            val cfg = EmulatorPrefs.load(this)
+            EmulatorPrefs.syncToNative(cfg)
+
+            if (coreReady) {
                 importButton.isEnabled = true
+                settingsButton.isEnabled = true
                 restorePreviouslyImportedGame()
             } else {
-                statusText.text = "Gagal menginisialisasi BIOS tertanam di native core."
+                statusText.text = "Gagal menginisialisasi Core PS1 atau BIOS tertanam."
                 importButton.isEnabled = false
                 playButton.visibility = View.GONE
             }
@@ -68,11 +76,11 @@ class MainActivity : AppCompatActivity() {
         val savedPath = prefs.getString("last_rom_path", null)
         if (!savedPath.isNullOrEmpty()) {
             val file = File(savedPath)
-            if (file.exists() && file.length() > 0L && NativeCore.nativeLoadGame(file.absolutePath)) {
+            if (file.exists() && file.length() > 0L) {
                 readyGameFile = file
                 playButton.visibility = View.VISIBLE
                 playButton.isEnabled = true
-                statusText.text = "BIOS PS1 aktif otomatis.\nGame siap dimainkan: ${file.name}"
+                statusText.text = "BIOS PS1 & Core ARM64 siap.\nGame tersimpan: ${file.name}"
                 return
             }
         }
@@ -80,7 +88,7 @@ class MainActivity : AppCompatActivity() {
         statusText.text = "BIOS PS1 sudah tertanam otomatis.\nImpor file game (.bin, .chd, .iso, .zip) untuk langsung bermain."
     }
 
-    private fun setupSimpleUi() {
+    private fun setupLauncherUi() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -91,7 +99,7 @@ class MainActivity : AppCompatActivity() {
         val titleText = TextView(this).apply {
             text = "PS1 ARM64 Launcher"
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 24f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 25f)
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
         }
@@ -111,29 +119,47 @@ class MainActivity : AppCompatActivity() {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.parseColor("#16A34A"))
-            setPadding(dp(32), dp(18), dp(32), dp(18))
+            setPadding(dp(34), dp(18), dp(34), dp(18))
             visibility = View.GONE
             setOnClickListener {
                 launchGameScreen()
             }
         }
 
-        val spacer = View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(14)
-            )
-        }
-
         importButton = Button(this).apply {
             text = "IMPORT GAME (.BIN / .CHD / .ZIP)"
             isAllCaps = true
+            typeface = Typeface.DEFAULT_BOLD
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.parseColor("#2563EB"))
             setPadding(dp(28), dp(16), dp(28), dp(16))
             isEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(14)
+            }
             setOnClickListener {
                 pickRomLauncher.launch(arrayOf("*/*"))
+            }
+        }
+
+        settingsButton = Button(this).apply {
+            text = "⚙  SETTINGS"
+            isAllCaps = true
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#334155"))
+            setPadding(dp(28), dp(14), dp(28), dp(14))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(14)
+            }
+            setOnClickListener {
+                startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
             }
         }
 
@@ -145,8 +171,8 @@ class MainActivity : AppCompatActivity() {
         root.addView(titleText)
         root.addView(statusText)
         root.addView(playButton)
-        root.addView(spacer)
         root.addView(importButton)
+        root.addView(settingsButton)
         root.addView(loadingBar)
         setContentView(root)
     }
@@ -157,11 +183,19 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "Silakan impor file game terlebih dahulu.", Toast.LENGTH_SHORT).show()
             return
         }
-        if (!NativeCore.nativeLoadGame(game.absolutePath)) {
-            Toast.makeText(this, "Gagal memuat ROM ke core PS1.", Toast.LENGTH_SHORT).show()
-            return
+        setLoadingState(true, "Memuat ROM ke Core PS1...")
+        ioExecutor.execute {
+            val loaded = NativeCore.nativeLoadGame(game.absolutePath)
+            updateUiSafe(
+                loading = false,
+                message = if (loaded) {
+                    "Game siap dimainkan: ${game.name}"
+                } else {
+                    "Core gagal memuat ROM: ${game.name}"
+                },
+                openGameScreen = loaded
+            )
         }
-        startActivity(Intent(this, GameActivity::class.java))
     }
 
     private fun handleSelectedRomUri(uri: Uri) {
@@ -205,11 +239,11 @@ class MainActivity : AppCompatActivity() {
                 updateUiSafe(
                     loading = false,
                     message = if (launched) {
-                        "Game dimuat: ${importedFile.name}\nTekan PLAY GAME jika layar tidak terbuka otomatis."
+                        "Game dimuat: ${importedFile.name}"
                     } else {
                         "Core gagal menjalankan ROM: ${importedFile.name}"
                     },
-                    autoStartGame = launched
+                    openGameScreen = launched
                 )
             } catch (e: Exception) {
                 updateUiSafe(false, "Terjadi kesalahan saat impor game: ${e.message}")
@@ -220,7 +254,7 @@ class MainActivity : AppCompatActivity() {
     private fun updateUiSafe(
         loading: Boolean,
         message: String,
-        autoStartGame: Boolean = false
+        openGameScreen: Boolean = false
     ) {
         if (isFinishing || isDestroyed) return
         runOnUiThread {
@@ -230,8 +264,8 @@ class MainActivity : AppCompatActivity() {
                 playButton.visibility = View.VISIBLE
                 playButton.isEnabled = true
             }
-            if (autoStartGame) {
-                launchGameScreen()
+            if (openGameScreen) {
+                startActivity(Intent(this, GameActivity::class.java))
             }
         }
     }
@@ -312,6 +346,7 @@ class MainActivity : AppCompatActivity() {
     private fun setLoadingState(loading: Boolean, message: String) {
         importButton.isEnabled = !loading
         playButton.isEnabled = !loading
+        settingsButton.isEnabled = !loading
         loadingBar.visibility = if (loading) View.VISIBLE else View.GONE
         statusText.text = message
     }

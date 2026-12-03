@@ -5,7 +5,6 @@ object NativeCore {
         System.loadLibrary("psxcore")
     }
 
-    // Bitmask tombol PlayStation 1 standar (sinkron dengan psx_renderer.h)
     const val PAD_SELECT   = 1 shl 0
     const val PAD_L3       = 1 shl 1
     const val PAD_R3       = 1 shl 2
@@ -23,13 +22,20 @@ object NativeCore {
     const val PAD_CROSS    = 1 shl 14
     const val PAD_SQUARE   = 1 shl 15
 
-    external fun nativeInitCore(): Boolean
-    external fun nativeIsBiosReady(): Boolean
+    external fun nativeInitCore(systemDir: String, saveDir: String): Boolean
     external fun nativeLoadGame(romPath: String): Boolean
-    external fun nativeGetLoadedGameTitle(): String
-    external fun nativeSetPadState(padMask: Int)
+    external fun nativeResetGame()
+    external fun nativeApplySettings(
+        widescreenStretch: Boolean,
+        bilinearFilter: Boolean,
+        audioEnabled: Boolean,
+        audioVolume: Float,
+        analogMode: Int,
+        frameSkip: Int
+    )
+    external fun nativeSetInputState(padMask: Int, analogX: Int, analogY: Int)
     external fun nativeOnSurfaceCreated()
     external fun nativeOnSurfaceChanged(width: Int, height: Int)
-    external fun nativeOnDrawFrame()
+    external fun nativeOnDrawFrame(isPaused: Boolean)
     external fun nativeStopGame()
 }
