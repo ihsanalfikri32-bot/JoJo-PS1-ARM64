@@ -49,7 +49,9 @@ jobs:
           git clone --depth 1 https://github.com/libretro/pcsx_rearmed.git /tmp/pcsx_rearmed
           cd /tmp/pcsx_rearmed
 
-          # Jangan timpa CFLAGS/LDFLAGS di CLI agar -DNO_CONFIG_H dan include path Makefile.libretro tetap aktif
+          # Android NDK menyatukan pthread ke dalam libc (tidak ada -lpthread terpisah)
+          sed -i 's/-lpthread//g' Makefile.libretro
+
           if ! make -j"$(nproc)" -f Makefile.libretro \
               platform=unix \
               ARCH=arm64 \
