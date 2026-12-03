@@ -96,10 +96,37 @@ public class GameImporter {
             }
         }
 
-        if (cueTarget != null) return cueTarget;
+        if (cueTarget != null) {
+            repairCueTargetIfNeeded(cueTarget, binOrIsoTarget);
+            return cueTarget;
+        }
         if (chdOrPbpTarget != null) return chdOrPbpTarget;
         if (binOrIsoTarget != null) return binOrIsoTarget;
         throw new IOException("File ZIP tidak berisi ROM PS1 (.chd / .cue / .bin / .pbp / .iso).");
+    }
+
+    private static void repairCueTargetIfNeeded(File cueFile, File fallbackBin) {
+        if (cueFile == null || fallbackBin == null || !cueFile.exists() || !fallbackBin.exists()) return;
+        try {
+            byte[] raw = new byte[(int) Math.min(cueFile.length(), 65536)];
+            try (java.io.FileInputStream fis = new java.io.FileInputStream(cueFile)) {
+                int read = fis.read(raw);
+                if (read <= 0) return;
+                String content = new String(raw, 0, read, java.nio.charset.StandardCharsets.UTF_8);
+                java.util.regex.Matcher m = java.util.regex.Pattern.compile("FILE\s+\"([^\"]+)\"", java.util.regex.Pattern.CASE_INSENSITIVE).matcher(content);
+                if (m.find()) {
+                    String refName = new File(m.group(1)).getName();
+                    File refFile = new File(cueFile.getParentFile(), refName);
+                    if (!refFile.exists()) {
+                        String fixed = content.replace(m.group(1), fallbackBin.getName());
+                        try (FileOutputStream fos = new FileOutputStream(cueFile)) {
+                            fos.write(fixed.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
     }
 
     private static String queryFileName(Context context, Uri uri) {
