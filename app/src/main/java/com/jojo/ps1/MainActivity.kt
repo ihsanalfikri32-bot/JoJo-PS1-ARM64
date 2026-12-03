@@ -43,13 +43,17 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setupSimpleUi()
 
-        // Langsung siapkan BIOS tertanam di C++ tanpa meminta file BIOS ke player
-        val biosOk = NativeCore.nativeInitCore()
-        if (biosOk) {
-            statusText.text = "BIOS PS1 sudah tertanam otomatis.\nTekan tombol di bawah untuk langsung memilih & mainkan game."
-            importButton.isEnabled = true
-        } else {
-            statusText.text = "Gagal menginisialisasi BIOS tertanam di native core."
+        try {
+            val biosOk = NativeCore.nativeInitCore()
+            if (biosOk) {
+                statusText.text = "BIOS PS1 sudah tertanam otomatis.\nTekan tombol di bawah untuk langsung memilih & mainkan game."
+                importButton.isEnabled = true
+            } else {
+                statusText.text = "Gagal menginisialisasi BIOS tertanam di native core."
+                importButton.isEnabled = false
+            }
+        } catch (t: Throwable) {
+            statusText.text = "Gagal memuat library native ARM64:\n${t.message}"
             importButton.isEnabled = false
         }
     }
@@ -86,7 +90,6 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(28), dp(16), dp(28), dp(16))
             isEnabled = false
             setOnClickListener {
-                // Gunakan */* agar file .chd, .bin, .pbp tidak abu-abu di file manager Android
                 pickRomLauncher.launch(arrayOf("*/*"))
             }
         }
@@ -112,9 +115,7 @@ class MainActivity : AppCompatActivity() {
                 val ext = displayName.substringAfterLast('.', "").lowercase(Locale.ROOT)
 
                 if (ext !in supportedExtensions) {
-                    runOnUiThread {
-                        setLoadingState(false, "Format tidak didukung: .$ext\nGunakan .chd, .bin, .iso, .pbp, atau .zip")
-                    }
+                    updateUiSafe(false, "Format tidak didukung: .$ext\nGunakan .chd, .bin, .iso, .pbp, atau .zip")
                     return@execute
                 }
 
@@ -130,31 +131,40 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 if (readyRomFile == null || !readyRomFile.exists() || readyRomFile.length() == 0L) {
-                    runOnUiThread {
-                        setLoadingState(false, "Gagal membaca file ROM atau tidak ada file game valid di dalam arsip.")
-                    }
+                    updateUiSafe(false, "Gagal membaca file ROM atau tidak ada file game valid di dalam arsip.")
                     return@execute
                 }
 
                 val launched = NativeCore.nativeLoadGame(readyRomFile.absolutePath)
-                runOnUiThread {
-                    setLoadingState(
-                        false,
-                        if (launched) {
-                            "Game dimuat: ${readyRomFile.name}\nMemulai permainan..."
-                        } else {
-                            "Core gagal menjalankan ROM: ${readyRomFile.name}"
-                        }
-                    )
+                updateUiSafe(
+                    false,
                     if (launched) {
-                        Toast.makeText(this, "Memulai ${readyRomFile.name}", Toast.LENGTH_SHORT).show()
-                        // TODO: Pindah ke Activity/SurfaceView OpenGL ES layar permainan kamu di sini
-                    }
-                }
+                        "Game dimuat: ${readyRomFile.name}\nMemulai permainan..."
+                    } else {
+                        "Core gagal menjalankan ROM: ${readyRomFile.name}"
+                    },
+                    showToast = launched,
+                    toastMsg = "Memulai ${readyRomFile.name}"
+                )
             } catch (e: Exception) {
-                runOnUiThread {
-                    setLoadingState(false, "Terjadi kesalahan saat impor game: ${e.message}")
-                }
+                updateUiSafe(false, "Terjadi kesalahan saat impor game: ${e.message}")
+            }
+        }
+    }
+
+    private fun updateUiSafe(
+        loading: Boolean,
+        message: String,
+        showToast: Boolean = false,
+        toastMsg: String = ""
+    ) {
+        if (isFinishing || isDestroyed) return
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            setLoadingState(loading, message)
+            if (showToast) {
+                Toast.makeText(this, toastMsg, Toast.LENGTH_SHORT).show()
+                // TODO: Pindah ke Activity/SurfaceView OpenGL ES layar permainan kamu di sini
             }
         }
     }
@@ -190,7 +200,6 @@ class MainActivity : AppCompatActivity() {
                     }
 
                     val outFile = File(destDir, entry.name)
-                    // Proteksi Zip Slip path traversal
                     if (!outFile.canonicalPath.startsWith(canonicalDestDir)) {
                         zis.closeEntry()
                         continue
