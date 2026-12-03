@@ -390,18 +390,15 @@ std::string ps1_init(const std::string& romPath, const std::string& saveBaseDir)
         std::string ext = effectivePath.substr(effectivePath.size() - 4);
         for (auto& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         if (ext == ".bin") {
-            size_t slash = effectivePath.find_last_of("/\");
+            size_t slash = effectivePath.find_last_of("/\\");
             std::string dir = (slash != std::string::npos) ? effectivePath.substr(0, slash + 1) : "";
             std::string fileOnly = (slash != std::string::npos) ? effectivePath.substr(slash + 1) : effectivePath;
             std::string cuePath = dir + "auto_disc.cue";
             std::ofstream cueOut(cuePath, std::ios::binary);
             if (cueOut.is_open()) {
-                cueOut << "FILE "" << fileOnly << "" BINARY
-";
-                cueOut << "  TRACK 01 MODE2/2352
-";
-                cueOut << "    INDEX 01 00:00:00
-";
+                cueOut << "FILE \"" << fileOnly << "\" BINARY\r\n";
+                cueOut << "  TRACK 01 MODE2/2352\r\n";
+                cueOut << "    INDEX 01 00:00:00\r\n";
                 cueOut.close();
                 effectivePath = cuePath;
             }
