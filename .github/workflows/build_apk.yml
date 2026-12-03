@@ -1,4 +1,4 @@
-name: Build PS1 ARM64 APK (Embedded BIOS + OpenGL HUD)
+name: Build PS1 ARM64 Full APK (Core + Embedded BIOS + Settings)
 
 on:
   push:
@@ -19,14 +19,49 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Terima Lisensi Android SDK
+      - name: Terima Lisensi Android SDK & Siapkan NDK ARM64
         run: |
           SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           mkdir -p "$SDK_DIR/licenses"
           printf "24333f8a63b6825ea9c5514f83c2829b004d1fee\n8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e\n" > "$SDK_DIR/licenses/android-sdk-license"
           printf "84831b9409646a918e30573bab4c9c91346d8abd\n" > "$SDK_DIR/licenses/android-sdk-preview-license"
+
+          NDK_DIR=$(find "$SDK_DIR/ndk" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -z "$NDK_DIR" ]; then
+            SDKMANAGER=$(find "$SDK_DIR/cmdline-tools" -name "sdkmanager" 2>/dev/null | sort -V | tail -n 1)
+            "$SDKMANAGER" --sdk_root="$SDK_DIR" "ndk;26.3.11579264"
+            NDK_DIR="$SDK_DIR/ndk/26.3.11579264"
+          fi
+
           echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+          echo "Using NDK: $NDK_DIR"
+
+      - name: Compile Core PS1 ARM64 (PCSX-ReARMed Libretro)
+        run: |
+          set -e
+          TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CC_BIN="$TOOLCHAIN/aarch64-linux-android26-clang"
+          CXX_BIN="$TOOLCHAIN/aarch64-linux-android26-clang++"
+          AR_BIN="$TOOLCHAIN/llvm-ar"
+
+          git clone --depth 1 https://github.com/libretro/pcsx_rearmed.git /tmp/pcsx_rearmed
+          cd /tmp/pcsx_rearmed
+
+          COMMON_FLAGS="-O3 -fPIC -DNDEBUG -D__ANDROID__ -DANDROID -DHAVE_NEON -DUSE_NEON"
+          LINK_FLAGS="-shared -Wl,--version-script=link.T -Wl,--no-undefined -llog -lz -lm -ldl"
+
+          if ! make -j"$(nproc)" -f Makefile.libretro               platform=unix               ARCH=arm64               DYNAREC=ari64               CC="$CC_BIN"               CXX="$CXX_BIN"               AS="$CC_BIN"               LD="$CXX_BIN"               AR="$AR_BIN"               CFLAGS="$COMMON_FLAGS"               CXXFLAGS="$COMMON_FLAGS"               LDFLAGS="$LINK_FLAGS"; then
+            echo "Fallback: membangun PCSX-ReARMed dengan mode C interpreter..."
+            make -f Makefile.libretro clean || true
+            make -j"$(nproc)" -f Makefile.libretro               platform=unix               ARCH=arm64               DYNAREC=0               CC="$CC_BIN"               CXX="$CXX_BIN"               AS="$CC_BIN"               LD="$CXX_BIN"               AR="$AR_BIN"               CFLAGS="$COMMON_FLAGS"               CXXFLAGS="$COMMON_FLAGS"               LDFLAGS="$LINK_FLAGS"
+          fi
+
+          mkdir -p "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a"
+          cp pcsx_rearmed_libretro.so "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libpcsx_rearmed.so"
+          "$TOOLCHAIN/llvm-strip" --strip-unneeded "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libpcsx_rearmed.so"
+          ls -lh "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libpcsx_rearmed.so"
 
       - name: Setup Gradle 8.7
         uses: gradle/actions/setup-gradle@v4
@@ -76,6 +111,6 @@ jobs:
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: JoJo-PS1-ARM64-Playable-APK
+          name: JoJo-PS1-ARM64-Full-APK
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
