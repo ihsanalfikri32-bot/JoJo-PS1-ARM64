@@ -1,0 +1,73 @@
+name: Build PS1 ARM64 APK (Embedded BIOS)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Embed SCPH1001.BIN ke Header C++ (bios_data.h)
+        run: |
+          python3 - << 'EOF'
+          import os, sys
+
+          candidates = [
+              "app/src/main/cpp/SCPH1001.BIN",
+              "app/src/main/cpp/scph1001.bin",
+          ]
+          bios_path = next((p for p in candidates if os.path.isfile(p)), None)
+          if not bios_path:
+              print("ERROR: File SCPH1001.BIN tidak ditemukan di app/src/main/cpp/", file=sys.stderr)
+              sys.exit(1)
+
+          with open(bios_path, "rb") as f:
+              data = f.read()
+
+          if len(data) != 524288:
+              print(f"ERROR: Ukuran BIOS harus tepat 524288 bytes (512 KB), ditemukan {len(data)} bytes.", file=sys.stderr)
+              sys.exit(1)
+
+          out_path = "app/src/main/cpp/bios_data.h"
+          with open(out_path, "w", encoding="utf-8") as out:
+              out.write("#pragma once\n")
+              out.write("#include <cstdint>\n")
+              out.write("#include <cstddef>\n\n")
+              out.write("#define PSX_HAS_EMBEDDED_BIOS 1\n")
+              out.write("inline constexpr size_t PSX_EMBEDDED_BIOS_SIZE = 524288;\n")
+              out.write("alignas(16) inline constexpr uint8_t PSX_EMBEDDED_BIOS[524288] = {\n")
+              for i in range(0, len(data), 16):
+                  chunk = ", ".join(f"0x{b:02x}" for b in data[i:i+16])
+                  out.write(f"    {chunk},\n")
+              out.write("};\n")
+
+          print(f"OK: {bios_path} ({len(data)} bytes) berhasil ditanam ke {out_path}")
+          EOF
+
+      - name: Beri Izin Eksekusi Gradlew
+        run: chmod +x gradlew
+
+      - name: Build Debug APK
+        run: ./gradlew assembleDebug --no-daemon
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PS1-ARM64-EmbeddedBIOS-APK
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
