@@ -49,6 +49,24 @@ struct retro_variable {
     const char *value;
 };
 
+struct retro_game_geometry {
+    unsigned base_width;
+    unsigned base_height;
+    unsigned max_width;
+    unsigned max_height;
+    float aspect_ratio;
+};
+
+struct retro_system_timing {
+    double fps;
+    double sample_rate;
+};
+
+struct retro_system_av_info {
+    struct retro_game_geometry geometry;
+    struct retro_system_timing timing;
+};
+
 typedef bool (*retro_environment_t)(unsigned cmd, void *data);
 typedef void (*retro_video_refresh_t)(const void *data, unsigned width, unsigned height, size_t pitch);
 typedef void (*retro_audio_sample_t)(int16_t left, int16_t right);
@@ -71,6 +89,7 @@ static void (*p_retro_reset)(void) = nullptr;
 static void (*p_retro_run)(void) = nullptr;
 static bool (*p_retro_load_game)(const struct retro_game_info *game) = nullptr;
 static void (*p_retro_unload_game)(void) = nullptr;
+static void (*p_retro_get_system_av_info)(struct retro_system_av_info *info) = nullptr;
 static void* (*p_retro_get_memory_data)(unsigned id) = nullptr;
 static size_t (*p_retro_get_memory_size)(unsigned id) = nullptr;
 
@@ -100,6 +119,8 @@ static std::vector<int16_t> g_audio_buffer;
 static uint16_t g_joypad_mask = 0;
 static int16_t g_analog_lx = 0;
 static int16_t g_analog_ly = 0;
+static int16_t g_analog_rx = 0;
+static int16_t g_analog_ry = 0;
 
 // Options & Cheats State
 static bool g_bilinear = true;
@@ -425,7 +446,6 @@ static void core_video_refresh_cb(const void *data, unsigned width, unsigned hei
                 }
             }
         } else {
-            // Safe 2x sharp pixel doubling (zero core VRAM overflow)
             uint32_t *dst_row0 = g_frame_buffer.data() + static_cast<size_t>(y * 2) * out_w;
             uint32_t *dst_row1 = dst_row0 + out_w;
 
@@ -488,9 +508,14 @@ static int16_t core_input_state_cb(unsigned port, unsigned device, unsigned inde
     if (device == RETRO_DEVICE_JOYPAD && id < 16) {
         return (g_joypad_mask & (1u << id)) ? 1 : 0;
     }
-    if (device == RETRO_DEVICE_ANALOG && index == 0) {
-        if (id == 0) return g_analog_lx;
-        if (id == 1) return g_analog_ly;
+    if (device == RETRO_DEVICE_ANALOG) {
+        if (index == 0) {
+            if (id == 0) return g_analog_lx;
+            if (id == 1) return g_analog_ly;
+        } else if (index == 1) {
+            if (id == 0) return g_analog_rx;
+            if (id == 1) return g_analog_ry;
+        }
     }
     return 0;
 }
@@ -607,6 +632,7 @@ static jboolean impl_init_core(JNIEnv *env, jstring sysDir, jstring saveDir) {
     LOAD_SYM(retro_run);
     LOAD_SYM(retro_load_game);
     LOAD_SYM(retro_unload_game);
+    LOAD_SYM(retro_get_system_av_info);
     LOAD_SYM(retro_get_memory_data);
     LOAD_SYM(retro_get_memory_size);
     #undef LOAD_SYM
@@ -659,6 +685,11 @@ static jboolean impl_load_game(JNIEnv *env, jstring romPath) {
         return JNI_FALSE;
     }
 
+    if (p_retro_get_system_av_info) {
+        struct retro_system_av_info av_info{};
+        p_retro_get_system_av_info(&av_info);
+    }
+
     if (p_retro_set_controller_port_device) {
         p_retro_set_controller_port_device(0, g_analog_mode ? RETRO_DEVICE_ANALOG : RETRO_DEVICE_JOYPAD);
     }
@@ -680,44 +711,8 @@ static void impl_run_frame() {
     }
 }
 
-static void impl_set_options(
-    jboolean bilinear,
-    jint frameskip,
-    jboolean soundEnabled,
-    jboolean dithering,
-    jboolean enhancedRes,
-    jboolean analogMode,
-    jboolean cheatInfHp,
-    jboolean cheatInfStand,
-    jboolean cheatMaxSuper,
-    jboolean cheatInfTime,
-    jboolean cheatUnlockAll
-) {
-    g_bilinear = (bilinear == JNI_TRUE);
-    g_frameskip = frameskip;
-    g_sound_enabled = (soundEnabled == JNI_TRUE);
-    g_dithering = (dithering == JNI_TRUE);
-    g_enhanced_res = (enhancedRes == JNI_TRUE);
-    g_analog_mode = (analogMode == JNI_TRUE);
-
-    g_cheat_inf_hp = (cheatInfHp == JNI_TRUE);
-    g_cheat_inf_stand = (cheatInfStand == JNI_TRUE);
-    g_cheat_max_super = (cheatMaxSuper == JNI_TRUE);
-    g_cheat_inf_time = (cheatInfTime == JNI_TRUE);
-    g_cheat_unlock_all = (cheatUnlockAll == JNI_TRUE);
-
-    g_vars_dirty = true;
-
-    if (g_game_loaded && p_retro_set_controller_port_device) {
-        p_retro_set_controller_port_device(0, g_analog_mode ? RETRO_DEVICE_ANALOG : RETRO_DEVICE_JOYPAD);
-    }
-    if (g_game_loaded) {
-        apply_jojo_usa_cheats();
-    }
-}
-
 // ============================================================================
-// JNI Exports for both com.jojo.ps1 and com.jojo.psx
+// JNI Exports (com.jojo.psx & com.jojo.ps1)
 // ============================================================================
 #define DEFINE_JNI_BRIDGE(PKG_PREFIX) \
 JNIEXPORT jboolean JNICALL PKG_PREFIX##_nativeInitCore(JNIEnv *env, jobject, jstring sysDir, jstring saveDir) { \
@@ -735,20 +730,42 @@ JNIEXPORT void JNICALL PKG_PREFIX##_nativeRunFrame(JNIEnv *, jobject) { \
 JNIEXPORT void JNICALL PKG_PREFIX##_nativeSaveMemoryCard(JNIEnv *, jobject) { \
     if (g_game_loaded) save_sram_from_core(); \
 } \
-JNIEXPORT void JNICALL PKG_PREFIX##_nativeSetInputState(JNIEnv *, jobject, jint buttonMask, jint analogX, jint analogY) { \
+JNIEXPORT void JNICALL PKG_PREFIX##_nativeSetInputState(JNIEnv *, jobject, jint buttonMask, jint lx, jint ly, jint rx, jint ry) { \
     g_joypad_mask = static_cast<uint16_t>(buttonMask & 0xFFFF); \
-    g_analog_lx = static_cast<int16_t>(analogX); \
-    g_analog_ly = static_cast<int16_t>(analogY); \
+    g_analog_lx = static_cast<int16_t>(lx); \
+    g_analog_ly = static_cast<int16_t>(ly); \
+    g_analog_rx = static_cast<int16_t>(rx); \
+    g_analog_ry = static_cast<int16_t>(ry); \
 } \
-JNIEXPORT void JNICALL PKG_PREFIX##_nativeSetOptions( \
+JNIEXPORT void JNICALL PKG_PREFIX##_nativeApplyConfig( \
     JNIEnv *, jobject, \
-    jboolean bilinear, jint frameskip, jboolean soundEnabled, \
-    jboolean dithering, jboolean enhancedRes, jboolean analogMode, \
-    jboolean cheatInfHp, jboolean cheatInfStand, jboolean cheatMaxSuper, \
-    jboolean cheatInfTime, jboolean cheatUnlockAll \
+    jint bilinear, jint frameskip, jint soundEnabled, \
+    jint dithering, jint enhancedRes, jint analogMode \
 ) { \
-    impl_set_options(bilinear, frameskip, soundEnabled, dithering, enhancedRes, analogMode, \
-                     cheatInfHp, cheatInfStand, cheatMaxSuper, cheatInfTime, cheatUnlockAll); \
+    g_bilinear = (bilinear != 0); \
+    g_frameskip = frameskip; \
+    g_sound_enabled = (soundEnabled != 0); \
+    g_dithering = (dithering != 0); \
+    g_enhanced_res = (enhancedRes != 0); \
+    g_analog_mode = (analogMode != 0); \
+    g_vars_dirty = true; \
+    if (g_game_loaded && p_retro_set_controller_port_device) { \
+        p_retro_set_controller_port_device(0, g_analog_mode ? RETRO_DEVICE_ANALOG : RETRO_DEVICE_JOYPAD); \
+    } \
+} \
+JNIEXPORT void JNICALL PKG_PREFIX##_nativeSetCheats( \
+    JNIEnv *, jobject, \
+    jboolean infHp, jboolean infStand, jboolean maxSuper, \
+    jboolean infTime, jboolean unlockAll \
+) { \
+    g_cheat_inf_hp = (infHp == JNI_TRUE); \
+    g_cheat_inf_stand = (infStand == JNI_TRUE); \
+    g_cheat_max_super = (maxSuper == JNI_TRUE); \
+    g_cheat_inf_time = (infTime == JNI_TRUE); \
+    g_cheat_unlock_all = (unlockAll == JNI_TRUE); \
+    if (g_game_loaded) { \
+        apply_jojo_usa_cheats(); \
+    } \
 } \
 JNIEXPORT jint JNICALL PKG_PREFIX##_nativeGetVideoWidth(JNIEnv *, jobject) { \
     return static_cast<jint>(g_video_width); \
@@ -791,6 +808,6 @@ JNIEXPORT void JNICALL PKG_PREFIX##_nativeShutdown(JNIEnv *, jobject) { \
 }
 
 extern "C" {
-    DEFINE_JNI_BRIDGE(Java_com_jojo_ps1_NativeCore)
     DEFINE_JNI_BRIDGE(Java_com_jojo_psx_NativeCore)
+    DEFINE_JNI_BRIDGE(Java_com_jojo_ps1_NativeCore)
 }
