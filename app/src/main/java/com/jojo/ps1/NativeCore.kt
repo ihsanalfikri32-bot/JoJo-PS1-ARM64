@@ -2,7 +2,6 @@ package com.jojo.psx
 
 object NativeCore {
 
-    // Standard Libretro Joypad bit masks (used by PsxOverlayView)
     const val BTN_CROSS    = 1 shl 0
     const val BTN_SQUARE   = 1 shl 1
     const val BTN_SELECT   = 1 shl 2
@@ -30,6 +29,7 @@ object NativeCore {
     }
 
     external fun nativeInitCore(sysDir: String, saveDir: String): Boolean
+    external fun nativeUpdateSaveDir(saveDir: String)
     external fun nativeGetLastError(): String
     external fun nativeLoadGame(romPath: String): Boolean
     external fun nativeRunFrame()
@@ -42,7 +42,8 @@ object NativeCore {
         soundEnabled: Int,
         dithering: Int,
         enhancedRes: Int,
-        analogMode: Int
+        analogMode: Int,
+        vsCpuBot: Int
     )
 
     external fun nativeSetCheats(
