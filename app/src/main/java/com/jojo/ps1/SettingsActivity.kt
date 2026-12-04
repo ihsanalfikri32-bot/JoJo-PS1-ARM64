@@ -6,6 +6,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
 import android.os.Bundle
+import android.os.Environment
 import android.util.TypedValue
 import android.view.Gravity
 import android.widget.Button
@@ -16,12 +17,28 @@ import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import java.io.File
 
 class SettingsActivity : AppCompatActivity() {
+
+    private lateinit var swInfHp: Switch
+    private lateinit var swInfStand: Switch
+    private lateinit var swMaxSuper: Switch
+    private lateinit var swInfTime: Switch
+    private lateinit var swUnlockAll: Switch
+    private lateinit var swVsCpuBot: Switch
+    private lateinit var swBilinear: Switch
+    private lateinit var swFrameskip: Switch
+    private lateinit var swSound: Switch
+    private lateinit var swDithering: Switch
+    private lateinit var swEnhanced: Switch
+    private lateinit var swAnalog: Switch
+    private var selectedOpacity: Int = 78
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val current = EmulatorPrefs.load(this)
+        selectedOpacity = current.hudOpacity
 
         val scroll = ScrollView(this).apply {
             setBackgroundColor(Color.parseColor("#090D16"))
@@ -33,7 +50,7 @@ class SettingsActivity : AppCompatActivity() {
         }
 
         val header = TextView(this).apply {
-            text = "PENGATURAN"
+            text = "PENGATURAN & CHEAT"
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
             typeface = Typeface.MONOSPACE
@@ -43,7 +60,7 @@ class SettingsActivity : AppCompatActivity() {
         container.addView(header)
 
         val subHeader = TextView(this).apply {
-            text = "Atur tombol, cheat game, dan kualitas gambar"
+            text = "Semua perubahan otomatis langsung aktif saat kembali ke game"
             setTextColor(Color.parseColor("#94A3B8"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             setPadding(0, 0, 0, dp(16))
@@ -104,24 +121,34 @@ class SettingsActivity : AppCompatActivity() {
 
             val sw = Switch(this).apply {
                 isChecked = checked
+                setOnCheckedChangeListener { _, _ ->
+                    persistCurrentUiState()
+                }
             }
             row.addView(sw)
             parent.addView(row)
             return sw
         }
 
-        val hudCard = makeGlassCard("KONTROL & TOMBOL LAYAR")
+        // 1. Versus Mode & Kontrol
+        val hudCard = makeGlassCard("VERSUS MODE & KONTROL LAYAR")
+
+        swVsCpuBot = makeSwitchRow(
+            hudCard,
+            "VS Mode Lawan CPU Otomatis",
+            "Jika main Versus Mode sendirian, Player 2 otomatis dikendalikan oleh Computer",
+            current.vsCpuBot
+        )
 
         val opacityLabel = TextView(this).apply {
             text = "Transparansi Tombol: ${current.hudOpacity}%"
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             typeface = Typeface.DEFAULT_BOLD
-            setPadding(0, dp(2), 0, dp(6))
+            setPadding(0, dp(8), 0, dp(6))
         }
         hudCard.addView(opacityLabel)
 
-        var selectedOpacity = current.hudOpacity
         val opacitySeek = SeekBar(this).apply {
             max = 80
             progress = (current.hudOpacity - 20).coerceIn(0, 80)
@@ -129,6 +156,9 @@ class SettingsActivity : AppCompatActivity() {
                 override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                     selectedOpacity = progress + 20
                     opacityLabel.text = "Transparansi Tombol: $selectedOpacity%"
+                    if (fromUser) {
+                        persistCurrentUiState()
+                    }
                 }
                 override fun onStartTrackingTouch(seekBar: SeekBar?) {}
                 override fun onStopTrackingTouch(seekBar: SeekBar?) {}
@@ -151,6 +181,7 @@ class SettingsActivity : AppCompatActivity() {
                 rightMargin = dp(8)
             }
             setOnClickListener {
+                persistCurrentUiState()
                 val intent = Intent(this@SettingsActivity, GameActivity::class.java).apply {
                     putExtra(GameActivity.EXTRA_EDIT_HUD_LAYOUT, true)
                 }
@@ -174,86 +205,91 @@ class SettingsActivity : AppCompatActivity() {
         layoutBtnRow.addView(resetHudBtn)
         hudCard.addView(layoutBtnRow)
 
-        val cheatCard = makeGlassCard("MENU CHEAT")
-        val swInfHp = makeSwitchRow(
+        // 2. Menu Cheat
+        val cheatCard = makeGlassCard("MENU CHEAT (AUTO-DETECT REGION)")
+        swInfHp = makeSwitchRow(
             cheatCard,
             "Darah Penuh (Infinite HP)",
             "Darah Player 1 tidak pernah berkurang",
             current.cheatInfHp
         )
-        val swInfStand = makeSwitchRow(
+        swInfStand = makeSwitchRow(
             cheatCard,
             "Stand Gauge Penuh",
             "Energi Stand selalu penuh saat bertarung",
             current.cheatInfStand
         )
-        val swMaxSuper = makeSwitchRow(
+        swMaxSuper = makeSwitchRow(
             cheatCard,
             "Super Combo Penuh",
             "Bisa mengeluarkan jurus Super kapan saja",
             current.cheatMaxSuper
         )
-        val swInfTime = makeSwitchRow(
+        swInfTime = makeSwitchRow(
             cheatCard,
             "Waktu Tak Terbatas",
             "Waktu ronde selalu di angka 99",
             current.cheatInfTime
         )
-        val swUnlockAll = makeSwitchRow(
+        swUnlockAll = makeSwitchRow(
             cheatCard,
             "Buka Semua Karakter & Mode",
             "Membuka karakter rahasia dan galeri",
             current.cheatUnlockAll
         )
 
+        // 3. Grafis & Suara
         val gfxCard = makeGlassCard("GRAFIS & SUARA")
-        val swBilinear = makeSwitchRow(
+        swBilinear = makeSwitchRow(
             gfxCard,
             "Haluskan Gambar",
             "Membuat tampilan piksel lebih halus di layar penuh",
             current.bilinearFiltering
         )
-        val swFrameskip = makeSwitchRow(
+        swFrameskip = makeSwitchRow(
             gfxCard,
             "Auto Frameskip",
             "Menjaga kecepatan game tetap stabil 60 FPS",
             current.frameskip > 0
         )
-        val swSound = makeSwitchRow(
+        swSound = makeSwitchRow(
             gfxCard,
             "Suara & Musik",
             "Efek suara pertarungan dan musik latar",
             current.soundEnabled
         )
-        val swDithering = makeSwitchRow(
+        swDithering = makeSwitchRow(
             gfxCard,
             "Warna Klasik PS1",
             "Efek gradasi warna asli konsol PS1",
             current.dithering
         )
-        val swEnhanced = makeSwitchRow(
+        swEnhanced = makeSwitchRow(
             gfxCard,
             "Resolusi Tajam (2x)",
-            "Meningkatkan ketajaman grafis 3D",
+            "Meningkatkan ketajaman grafis",
             current.enhancedResolution
         )
-        val swAnalog = makeSwitchRow(
+        swAnalog = makeSwitchRow(
             gfxCard,
             "Mode Stik Analog",
             "Biarkan mati agar tombol JoJo merespons normal",
             current.analogMode
         )
 
-        val saveCard = makeGlassCard("PENYIMPANAN STORY")
+        // 4. Folder Penyimpanan Story Mode
+        val saveCard = makeGlassCard("FOLDER SAVE DATA (GAME JOJO)")
+        @Suppress("DEPRECATION")
+        val jojoPath = File(Environment.getExternalStorageDirectory(), "Game JoJo").absolutePath
         val saveInfo = TextView(this).apply {
-            text = "Memory Card Otomatis Aktif.\nSemua progres Story Mode yang kamu save di dalam game otomatis tersimpan permanen di memori aplikasi."
+            text = "Lokasi Save Permanen:\n$jojoPath\n\nSemua progres Story Mode yang Anda simpan di dalam game otomatis ditulis ke card1.mcd dan .srm di folder tersebut."
             setTextColor(Color.parseColor("#CBD5E1"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
         }
         saveCard.addView(saveInfo)
 
         val saveBtn = Button(this).apply {
-            text = "SIMPAN PENGATURAN"
+            text = "SIMPAN & KEMBALI"
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
             typeface = Typeface.MONOSPACE
@@ -267,23 +303,8 @@ class SettingsActivity : AppCompatActivity() {
                 topMargin = dp(6)
             }
             setOnClickListener {
-                val updated = EmulatorConfig(
-                    bilinearFiltering = swBilinear.isChecked,
-                    frameskip = if (swFrameskip.isChecked) 1 else 0,
-                    soundEnabled = swSound.isChecked,
-                    dithering = swDithering.isChecked,
-                    enhancedResolution = swEnhanced.isChecked,
-                    analogMode = swAnalog.isChecked,
-                    hudOpacity = selectedOpacity,
-                    cheatInfHp = swInfHp.isChecked,
-                    cheatInfStand = swInfStand.isChecked,
-                    cheatMaxSuper = swMaxSuper.isChecked,
-                    cheatInfTime = swInfTime.isChecked,
-                    cheatUnlockAll = swUnlockAll.isChecked
-                )
-                EmulatorPrefs.save(this@SettingsActivity, updated)
-                EmulatorPrefs.syncToNative(updated)
-                Toast.makeText(this@SettingsActivity, "Pengaturan disimpan", Toast.LENGTH_SHORT).show()
+                persistCurrentUiState()
+                Toast.makeText(this@SettingsActivity, "Pengaturan & Cheat disimpan", Toast.LENGTH_SHORT).show()
                 finish()
             }
         }
@@ -291,6 +312,26 @@ class SettingsActivity : AppCompatActivity() {
 
         scroll.addView(container)
         setContentView(scroll)
+    }
+
+    private fun persistCurrentUiState() {
+        val updated = EmulatorConfig(
+            bilinearFiltering = swBilinear.isChecked,
+            frameskip = if (swFrameskip.isChecked) 1 else 0,
+            soundEnabled = swSound.isChecked,
+            dithering = swDithering.isChecked,
+            enhancedResolution = swEnhanced.isChecked,
+            analogMode = swAnalog.isChecked,
+            vsCpuBot = swVsCpuBot.isChecked,
+            hudOpacity = selectedOpacity,
+            cheatInfHp = swInfHp.isChecked,
+            cheatInfStand = swInfStand.isChecked,
+            cheatMaxSuper = swMaxSuper.isChecked,
+            cheatInfTime = swInfTime.isChecked,
+            cheatUnlockAll = swUnlockAll.isChecked
+        )
+        EmulatorPrefs.save(this, updated)
+        EmulatorPrefs.syncToNative(updated)
     }
 
     private fun createGlass3dCardDrawable(): LayerDrawable {
