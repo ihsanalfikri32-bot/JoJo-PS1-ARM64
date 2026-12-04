@@ -358,8 +358,10 @@ static bool core_environment_cb(unsigned cmd, void *data) {
                 var->value = g_dithering ? "enabled" : "disabled";
                 return true;
             }
+            // Keep internal GPU NEON enhancement disabled on ARM64 to prevent gpu_unai SIGSEGV;
+            // 2x sharp scaling is performed safely in core_video_refresh_cb instead.
             if (key == "pcsx_rearmed_neon_enhancement_enable") {
-                var->value = g_enhanced_res ? "enabled" : "disabled";
+                var->value = "disabled";
                 return true;
             }
             if (key == "pcsx_rearmed_pad1type") {
@@ -382,37 +384,79 @@ static bool core_environment_cb(unsigned cmd, void *data) {
 }
 
 static void core_video_refresh_cb(const void *data, unsigned width, unsigned height, size_t pitch) {
-    if (!data || width == 0 || height == 0) return;
+    if (!data || width == 0 || height == 0 || width > 1024 || height > 1024) return;
 
     std::lock_guard<std::mutex> lock(g_video_mutex);
-    g_video_width = width;
-    g_video_height = height;
-    g_frame_buffer.resize(width * height);
+
+    const bool scale2x = g_enhanced_res && (width <= 512 && height <= 384);
+    const unsigned out_w = scale2x ? (width * 2) : width;
+    const unsigned out_h = scale2x ? (height * 2) : height;
+
+    g_video_width = out_w;
+    g_video_height = out_h;
+    g_frame_buffer.resize(static_cast<size_t>(out_w) * out_h);
 
     const auto *src_bytes = static_cast<const uint8_t *>(data);
+
     for (unsigned y = 0; y < height; ++y) {
         const uint8_t *row = src_bytes + y * pitch;
-        uint32_t *dst_row = g_frame_buffer.data() + y * width;
 
-        if (g_pixel_format == RETRO_PIXEL_FORMAT_XRGB8888) {
-            const auto *src32 = reinterpret_cast<const uint32_t *>(row);
-            for (unsigned x = 0; x < width; ++x) {
-                uint32_t c = src32[x];
-                uint8_t r = (c >> 16) & 0xFF;
-                uint8_t g = (c >> 8) & 0xFF;
-                uint8_t b = c & 0xFF;
-                dst_row[x] = (0xFFu << 24) | (static_cast<uint32_t>(b) << 16) |
-                             (static_cast<uint32_t>(g) << 8) | r;
+        if (!scale2x) {
+            uint32_t *dst_row = g_frame_buffer.data() + static_cast<size_t>(y) * out_w;
+            if (g_pixel_format == RETRO_PIXEL_FORMAT_XRGB8888) {
+                const auto *src32 = reinterpret_cast<const uint32_t *>(row);
+                for (unsigned x = 0; x < width; ++x) {
+                    uint32_t c = src32[x];
+                    uint8_t r = (c >> 16) & 0xFF;
+                    uint8_t g = (c >> 8) & 0xFF;
+                    uint8_t b = c & 0xFF;
+                    dst_row[x] = (0xFFu << 24) | (static_cast<uint32_t>(b) << 16) |
+                                 (static_cast<uint32_t>(g) << 8) | r;
+                }
+            } else {
+                const auto *src16 = reinterpret_cast<const uint16_t *>(row);
+                for (unsigned x = 0; x < width; ++x) {
+                    uint16_t p = src16[x];
+                    uint8_t r = ((p >> 11) & 0x1F) * 255 / 31;
+                    uint8_t g = ((p >> 5) & 0x3F) * 255 / 63;
+                    uint8_t b = (p & 0x1F) * 255 / 31;
+                    dst_row[x] = (0xFFu << 24) | (static_cast<uint32_t>(b) << 16) |
+                                 (static_cast<uint32_t>(g) << 8) | r;
+                }
             }
         } else {
-            const auto *src16 = reinterpret_cast<const uint16_t *>(row);
-            for (unsigned x = 0; x < width; ++x) {
-                uint16_t p = src16[x];
-                uint8_t r = ((p >> 11) & 0x1F) * 255 / 31;
-                uint8_t g = ((p >> 5) & 0x3F) * 255 / 63;
-                uint8_t b = (p & 0x1F) * 255 / 31;
-                dst_row[x] = (0xFFu << 24) | (static_cast<uint32_t>(b) << 16) |
-                             (static_cast<uint32_t>(g) << 8) | r;
+            // Safe 2x sharp pixel doubling (zero core VRAM overflow)
+            uint32_t *dst_row0 = g_frame_buffer.data() + static_cast<size_t>(y * 2) * out_w;
+            uint32_t *dst_row1 = dst_row0 + out_w;
+
+            if (g_pixel_format == RETRO_PIXEL_FORMAT_XRGB8888) {
+                const auto *src32 = reinterpret_cast<const uint32_t *>(row);
+                for (unsigned x = 0; x < width; ++x) {
+                    uint32_t c = src32[x];
+                    uint8_t r = (c >> 16) & 0xFF;
+                    uint8_t g = (c >> 8) & 0xFF;
+                    uint8_t b = c & 0xFF;
+                    uint32_t rgba = (0xFFu << 24) | (static_cast<uint32_t>(b) << 16) |
+                                    (static_cast<uint32_t>(g) << 8) | r;
+                    dst_row0[x * 2]     = rgba;
+                    dst_row0[x * 2 + 1] = rgba;
+                    dst_row1[x * 2]     = rgba;
+                    dst_row1[x * 2 + 1] = rgba;
+                }
+            } else {
+                const auto *src16 = reinterpret_cast<const uint16_t *>(row);
+                for (unsigned x = 0; x < width; ++x) {
+                    uint16_t p = src16[x];
+                    uint8_t r = ((p >> 11) & 0x1F) * 255 / 31;
+                    uint8_t g = ((p >> 5) & 0x3F) * 255 / 63;
+                    uint8_t b = (p & 0x1F) * 255 / 31;
+                    uint32_t rgba = (0xFFu << 24) | (static_cast<uint32_t>(b) << 16) |
+                                    (static_cast<uint32_t>(g) << 8) | r;
+                    dst_row0[x * 2]     = rgba;
+                    dst_row0[x * 2 + 1] = rgba;
+                    dst_row1[x * 2]     = rgba;
+                    dst_row1[x * 2 + 1] = rgba;
+                }
             }
         }
     }
@@ -455,14 +499,11 @@ static int16_t core_input_state_cb(unsigned port, unsigned device, unsigned inde
 // Auto-Discovery for Static or Shared Libretro PS1 Core
 // ============================================================================
 static void *find_libretro_core_handle(std::string &out_diag) {
-    // 1. Check if core is statically linked directly inside libnative-lib.so
     if (dlsym(RTLD_DEFAULT, "retro_init") != nullptr &&
         dlsym(RTLD_DEFAULT, "retro_run") != nullptr) {
-        LOGI("Found libretro symbols statically linked in RTLD_DEFAULT");
         return RTLD_DEFAULT;
     }
 
-    // 2. Try common PS1 libretro shared library names
     const char *candidates[] = {
         "libpcsx_rearmed_libretro_android.so",
         "libpcsx_rearmed_libretro.so",
@@ -479,14 +520,12 @@ static void *find_libretro_core_handle(std::string &out_diag) {
         void *h = dlopen(lib_name, RTLD_LAZY);
         if (h) {
             if (dlsym(h, "retro_init") != nullptr) {
-                LOGI("Loaded libretro core by name: %s", lib_name);
                 return h;
             }
             dlclose(h);
         }
     }
 
-    // 3. Scan the directory containing libnative-lib.so for any .so with retro_init
     Dl_info dl_info{};
     std::string found_files;
     if (dladdr(reinterpret_cast<void *>(&find_libretro_core_handle), &dl_info) && dl_info.dli_fname) {
@@ -509,7 +548,6 @@ static void *find_libretro_core_handle(std::string &out_diag) {
                     void *h = dlopen(full_path.c_str(), RTLD_LAZY);
                     if (h) {
                         if (dlsym(h, "retro_init") != nullptr) {
-                            LOGI("Loaded libretro core via dir scan: %s", full_path.c_str());
                             closedir(dir);
                             return h;
                         }
@@ -552,7 +590,6 @@ static jboolean impl_init_core(JNIEnv *env, jstring sysDir, jstring saveDir) {
     g_core_handle = find_libretro_core_handle(diag);
     if (!g_core_handle) {
         g_last_error = diag;
-        LOGE("Core discovery failed: %s", g_last_error.c_str());
         return JNI_FALSE;
     }
 
