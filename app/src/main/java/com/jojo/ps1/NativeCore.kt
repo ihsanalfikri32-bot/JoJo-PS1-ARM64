@@ -1,4 +1,4 @@
-package com.jojo.psx
+package com.jojo.ps1
 
 object NativeCore {
 
