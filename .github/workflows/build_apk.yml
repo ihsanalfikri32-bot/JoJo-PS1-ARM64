@@ -103,7 +103,7 @@ jobs:
               CC="$CC_BIN" \
               CXX="$CXX_BIN" \
               AS="$CC_BIN" \
-              LD="$CXX_BIN" \
+              LD="$CXX_BIN -static-libstdc++" \
               AR="$AR_BIN"; then
             echo "Fallback: membangun PCSX-ReARMed dengan mode C interpreter..."
             rm -rf obj pcsx_rearmed_libretro.so
@@ -115,23 +115,42 @@ jobs:
               CC="$CC_BIN" \
               CXX="$CXX_BIN" \
               AS="$CC_BIN" \
-              LD="$CXX_BIN" \
+              LD="$CXX_BIN -static-libstdc++" \
               AR="$AR_BIN"
           fi
 
-          # Tautkan ulang shared library dengan objek libretro-common tambahan
-          "$CXX_BIN" -shared -Wl,--gc-sections -Wl,--allow-multiple-definition \
+          # Tautkan ulang shared library secara statis terhadap libc++ (-static-libstdc++)
+          # agar tidak membutuhkan libc++_shared.so saat dlopen di Android
+          "$CXX_BIN" -shared -static-libstdc++ -Wl,--gc-sections -Wl,--allow-multiple-definition \
             $(find obj -name "*.o") "${EXTRA_OBJS[@]}" \
             -lm -ldl -llog -o pcsx_rearmed_libretro.so
 
-          # Verifikasi seluruh simbol dinamis kuat (U) tersedia di Android API 26 sebelum lanjut
+          # Verifikasi library dependency (DT_NEEDED) dan seluruh simbol dinamis Android API 26
           python3 - << EOF
-          import subprocess, sys
+          import subprocess, sys, re
 
           nm = "$TOOLCHAIN/llvm-nm"
+          readobj = "$TOOLCHAIN/llvm-readobj"
           sysroot = "$SYSROOT_LIB"
           so_path = "pcsx_rearmed_libretro.so"
 
+          # 1. Cek DT_NEEDED: hanya boleh library bawaan sistem Android (libc, libm, libdl, liblog)
+          dyn_out = subprocess.check_output([readobj, "--dynamic-table", so_path], text=True)
+          allowed_libs = {"libc.so", "libm.so", "libdl.so", "liblog.so"}
+          bad_libs = []
+          for line in dyn_out.splitlines():
+              if "NEEDED" in line:
+                  m = re.search(r"\[([^\]]+)\]", line) or re.search(r"\(([^)]+\.so[^)]*)\)", line)
+                  if m:
+                      libname = m.group(1)
+                      if libname not in allowed_libs:
+                          bad_libs.append(libname)
+
+          if bad_libs:
+              print("ERROR: Library eksternal tidak tersedia di APK (DT_NEEDED):", bad_libs, file=sys.stderr)
+              sys.exit(1)
+
+          # 2. Cek simbol yang diekspor dan simbol undefined
           def get_defined(path):
               out = subprocess.check_output([nm, "-D", "--defined-only", path], text=True)
               syms = set()
@@ -148,7 +167,7 @@ jobs:
                   sys.exit(1)
 
           android_syms = set()
-          for lib in ["libc.so", "libm.so", "libdl.so", "liblog.so"]:
+          for lib in allowed_libs:
               android_syms |= get_defined(f"{sysroot}/{lib}")
 
           undef_out = subprocess.check_output([nm, "-D", "-u", so_path], text=True)
@@ -164,7 +183,7 @@ jobs:
               print("ERROR: Simbol unresolved yang tidak ada di Android NDK:", missing, file=sys.stderr)
               sys.exit(1)
 
-          print("OK: Seluruh simbol libpcsx_rearmed.so terverifikasi 100% lengkap!")
+          print("OK: DT_NEEDED bersih (tanpa libc++_shared.so) & seluruh simbol terverifikasi 100%!")
           EOF
 
           mkdir -p "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a"
