@@ -1,8 +1,15 @@
 package com.jojo.psx
 
 import android.content.Intent
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorFilter
+import android.graphics.Paint
+import android.graphics.PixelFormat
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
@@ -39,80 +46,125 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
 
         val scroll = ScrollView(this).apply {
-            setBackgroundColor(Color.parseColor("#0B0E14"))
+            background = createPixelGridBackdrop()
             isFillViewport = true
         }
 
-        val root = LinearLayout(this).apply {
+        val outer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setPadding(dp(24), dp(32), dp(24), dp(32))
+            setPadding(dp(22), dp(28), dp(22), dp(28))
         }
+
+        val glassCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            background = createGlass3dPanelDrawable()
+            setPadding(dp(22), dp(26), dp(22), dp(26))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        val badge = TextView(this).apply {
+            text = "ARCADE EDITION"
+            setTextColor(Color.parseColor("#7DD3FC"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.MONOSPACE
+            paint.isFakeBoldText = true
+            setPadding(dp(12), dp(5), dp(12), dp(5))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(6f).toFloat()
+                setColor(Color.parseColor("#1E293B"))
+                setStroke(dp(1), Color.parseColor("#38BDF8"))
+            }
+        }
+        glassCard.addView(badge)
 
         val title = TextView(this).apply {
-            text = "PS1 ARM64 Launcher"
+            text = "JOJO PS1"
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f)
-            typeface = Typeface.DEFAULT_BOLD
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 30f)
+            typeface = Typeface.MONOSPACE
+            paint.isFakeBoldText = true
             gravity = Gravity.CENTER
+            setPadding(0, dp(12), 0, dp(4))
         }
-        root.addView(title)
+        glassCard.addView(title)
 
         statusText = TextView(this).apply {
-            text = "Menyiapkan core PS1 ARM64..."
+            text = "Menyiapkan game..."
             setTextColor(Color.parseColor("#CBD5E1"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
             gravity = Gravity.CENTER
-            setPadding(dp(8), dp(16), dp(8), dp(24))
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(8f).toFloat()
+                setColor(Color.parseColor("#0F172A"))
+                setStroke(dp(1), Color.parseColor("#334155"))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(10)
+                bottomMargin = dp(20)
+            }
         }
-        root.addView(statusText)
+        glassCard.addView(statusText)
 
         playButton = Button(this).apply {
-            text = "▶  PLAY GAME"
-            isAllCaps = true
-            typeface = Typeface.DEFAULT_BOLD
+            text = "▶  MAIN SEKARANG"
+            typeface = Typeface.MONOSPACE
+            paint.isFakeBoldText = true
             setTextColor(Color.WHITE)
-            setBackgroundColor(Color.parseColor("#16A34A"))
-            setPadding(dp(24), dp(16), dp(24), dp(16))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
+            background = create3dPixelButtonDrawable(Color.parseColor("#16A34A"), Color.parseColor("#14532D"))
+            setPadding(dp(20), dp(16), dp(20), dp(16))
             visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
-                bottomMargin = dp(14)
+                bottomMargin = dp(12)
             }
             setOnClickListener {
                 launchCurrentRom()
             }
         }
-        root.addView(playButton)
+        glassCard.addView(playButton)
 
         val importButton = Button(this).apply {
-            text = "IMPORT GAME (.CHD / .BIN / .ZIP)"
-            isAllCaps = true
-            typeface = Typeface.DEFAULT_BOLD
+            text = "PILIH FILE GAME"
+            typeface = Typeface.MONOSPACE
+            paint.isFakeBoldText = true
             setTextColor(Color.WHITE)
-            setBackgroundColor(Color.parseColor("#1D4ED8"))
-            setPadding(dp(24), dp(16), dp(24), dp(16))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
+            background = create3dPixelButtonDrawable(Color.parseColor("#2563EB"), Color.parseColor("#1E3A8A"))
+            setPadding(dp(20), dp(15), dp(20), dp(15))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
-                bottomMargin = dp(14)
+                bottomMargin = dp(12)
             }
             setOnClickListener {
                 pickRomLauncher.launch(arrayOf("*/*"))
             }
         }
-        root.addView(importButton)
+        glassCard.addView(importButton)
 
         val settingsButton = Button(this).apply {
-            text = "⚙  SETTINGS"
-            isAllCaps = true
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#E2E8F0"))
-            setBackgroundColor(Color.parseColor("#1E293B"))
-            setPadding(dp(24), dp(14), dp(24), dp(14))
+            text = "⚙  PENGATURAN"
+            typeface = Typeface.MONOSPACE
+            paint.isFakeBoldText = true
+            setTextColor(Color.parseColor("#F1F5F9"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            background = create3dPixelButtonDrawable(Color.parseColor("#334155"), Color.parseColor("#0F172A"))
+            setPadding(dp(20), dp(14), dp(20), dp(14))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -121,9 +173,19 @@ class MainActivity : AppCompatActivity() {
                 startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
             }
         }
-        root.addView(settingsButton)
+        glassCard.addView(settingsButton)
 
-        scroll.addView(root)
+        val footerNote = TextView(this).apply {
+            text = "Save Story otomatis tersimpan di aplikasi"
+            setTextColor(Color.parseColor("#94A3B8"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(16), 0, 0)
+        }
+        glassCard.addView(footerNote)
+
+        outer.addView(glassCard)
+        scroll.addView(outer)
         setContentView(scroll)
 
         initializeCoreAndRestoreRom()
@@ -139,7 +201,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun initializeCoreAndRestoreRom() {
         val sysDir = File(filesDir, "system").apply { mkdirs() }
-        val saveDir = File(filesDir, "saves").apply { mkdirs() }
+        val saveDir = File(filesDir, "memcards").apply { mkdirs() }
 
         initErrorDetail = ""
         coreReady = try {
@@ -149,7 +211,7 @@ class MainActivity : AppCompatActivity() {
             }
             ok
         } catch (t: Throwable) {
-            initErrorDetail = "${t.javaClass.simpleName}: ${t.message ?: "JNI gagal dimuat"}"
+            initErrorDetail = "${t.javaClass.simpleName}: ${t.message ?: "Gagal memuat"}"
             false
         }
 
@@ -182,24 +244,24 @@ class MainActivity : AppCompatActivity() {
         if (rom != null && rom.exists()) {
             playButton.visibility = View.VISIBLE
             statusText.text = if (coreReady) {
-                "ROM Siap Dimainkan:\n${rom.name}\nBIOS: SCPH1001 (Embedded)"
+                "Game Siap:\n${rom.name}"
             } else {
-                val err = initErrorDetail.ifBlank { "Core belum aktif" }
-                "ROM Terpasang: ${rom.name}\nPeringatan Core: $err"
+                val err = initErrorDetail.ifBlank { "Sistem belum siap" }
+                "Game Terpasang: ${rom.name}\n$err"
             }
         } else {
             playButton.visibility = View.GONE
             statusText.text = if (coreReady) {
-                "Core PS1 ARM64 Siap.\nTekan IMPORT GAME untuk memilih ROM."
+                "Pilih file game (.chd / .bin / .zip) untuk mulai bermain"
             } else {
-                val err = initErrorDetail.ifBlank { "Core belum aktif" }
-                "Peringatan Core: $err\nTekan IMPORT GAME untuk memilih ROM."
+                val err = initErrorDetail.ifBlank { "Sistem belum siap" }
+                "$err\nPilih file game untuk mulai"
             }
         }
     }
 
     private fun importRomFromUri(uri: Uri) {
-        statusText.text = "Menyalin ROM ke penyimpanan internal..."
+        statusText.text = "Menyalin file game..."
         val rawName = resolveDisplayName(uri) ?: "game_ps1.bin"
         val dotIdx = rawName.lastIndexOf('.')
         val safeName = if (dotIdx > 0) {
@@ -222,7 +284,7 @@ class MainActivity : AppCompatActivity() {
         }.getOrDefault(false)
 
         if (!copied || !targetFile.exists() || targetFile.length() == 0L) {
-            Toast.makeText(this, "Gagal menyalin file ROM", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Gagal menyalin file game", Toast.LENGTH_LONG).show()
             updateLauncherUi()
             return
         }
@@ -233,14 +295,14 @@ class MainActivity : AppCompatActivity() {
             .putString("last_rom_path", targetFile.absolutePath)
             .apply()
 
-        Toast.makeText(this, "ROM berhasil diimpor: $safeName", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "Game siap dimainkan", Toast.LENGTH_SHORT).show()
         updateLauncherUi()
     }
 
     private fun launchCurrentRom() {
         val rom = importedRomFile
         if (rom == null || !rom.exists()) {
-            Toast.makeText(this, "Pilih ROM terlebih dahulu", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Pilih file game terlebih dahulu", Toast.LENGTH_SHORT).show()
             return
         }
 
@@ -256,13 +318,13 @@ class MainActivity : AppCompatActivity() {
             }
             ok
         } catch (t: Throwable) {
-            loadError = "${t.javaClass.simpleName}: ${t.message ?: "JNI error"}"
+            loadError = "${t.javaClass.simpleName}: ${t.message ?: "Gagal membuka game"}"
             false
         }
 
         if (!loaded) {
-            val detail = loadError.ifBlank { initErrorDetail }.ifBlank { "Gagal inisialisasi JNI" }
-            statusText.text = "Gagal memuat ROM:\n${rom.name}\n$detail"
+            val detail = loadError.ifBlank { initErrorDetail }.ifBlank { "File game tidak didukung" }
+            statusText.text = "Gagal membuka game:\n$detail"
             return
         }
 
@@ -277,6 +339,75 @@ class MainActivity : AppCompatActivity() {
             }
         }
         return uri.lastPathSegment?.substringAfterLast('/')
+    }
+
+    private fun createPixelGridBackdrop(): Drawable {
+        val step = dp(18)
+        return object : Drawable() {
+            private val bgPaint = Paint().apply { color = Color.parseColor("#080C15") }
+            private val gridPaint = Paint().apply {
+                color = Color.argb(26, 125, 211, 252)
+                strokeWidth = 1f
+            }
+
+            override fun draw(canvas: Canvas) {
+                canvas.drawRect(bounds, bgPaint)
+                var x = 0
+                while (x <= bounds.width()) {
+                    canvas.drawLine(x.toFloat(), 0f, x.toFloat(), bounds.height().toFloat(), gridPaint)
+                    x += step
+                }
+                var y = 0
+                while (y <= bounds.height()) {
+                    canvas.drawLine(0f, y.toFloat(), bounds.width().toFloat(), y.toFloat(), gridPaint)
+                    y += step
+                }
+            }
+
+            override fun setAlpha(alpha: Int) {}
+            override fun setColorFilter(colorFilter: ColorFilter?) {}
+            @Deprecated("Deprecated in Java")
+            override fun getOpacity(): Int = PixelFormat.OPAQUE
+        }
+    }
+
+    private fun createGlass3dPanelDrawable(): LayerDrawable {
+        val shadow = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(12f).toFloat()
+            setColor(Color.parseColor("#03060C"))
+        }
+        val glass = GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(
+                Color.parseColor("#E61E293B"),
+                Color.parseColor("#E60F172A")
+            )
+        ).apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(12f).toFloat()
+            setStroke(dp(1), Color.parseColor("#64748B"))
+        }
+        return LayerDrawable(arrayOf(shadow, glass)).apply {
+            setLayerInset(1, 0, 0, 0, dp(5))
+        }
+    }
+
+    private fun create3dPixelButtonDrawable(faceColor: Int, lipColor: Int): LayerDrawable {
+        val lip = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(8f).toFloat()
+            setColor(lipColor)
+        }
+        val face = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(8f).toFloat()
+            setColor(faceColor)
+            setStroke(dp(1), Color.argb(135, 255, 255, 255))
+        }
+        return LayerDrawable(arrayOf(lip, face)).apply {
+            setLayerInset(1, 0, 0, 0, dp(5))
+        }
     }
 
     private fun dp(value: Int): Int {
