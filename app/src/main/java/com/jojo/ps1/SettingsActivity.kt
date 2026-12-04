@@ -208,8 +208,12 @@ class SettingsActivity : AppCompatActivity() {
                 marginEnd = dp(8)
             }
             setOnClickListener {
-                NativeCore.nativeResetGame()
-                Toast.makeText(this@SettingsActivity, "Konsol PS1 di-restart.", Toast.LENGTH_SHORT).show()
+                try {
+                    NativeCore.nativeResetGame()
+                    Toast.makeText(this@SettingsActivity, "Konsol PS1 di-restart.", Toast.LENGTH_SHORT).show()
+                } catch (_: Throwable) {
+                    Toast.makeText(this@SettingsActivity, "Belum ada game aktif.", Toast.LENGTH_SHORT).show()
+                }
             }
         }
 
@@ -222,7 +226,10 @@ class SettingsActivity : AppCompatActivity() {
             }
             setOnClickListener {
                 cfg = EmulatorPrefs.resetToDefault(this@SettingsActivity)
-                EmulatorPrefs.syncToNative(cfg)
+                try {
+                    EmulatorPrefs.syncToNative(cfg)
+                } catch (_: Throwable) {
+                }
                 Toast.makeText(this@SettingsActivity, "Pengaturan dikembalikan ke default.", Toast.LENGTH_SHORT).show()
                 recreate()
             }
@@ -239,7 +246,10 @@ class SettingsActivity : AppCompatActivity() {
     private fun updateConfig(newCfg: EmulatorConfig) {
         cfg = newCfg
         EmulatorPrefs.save(this, cfg)
-        EmulatorPrefs.syncToNative(cfg)
+        try {
+            EmulatorPrefs.syncToNative(cfg)
+        } catch (_: Throwable) {
+        }
     }
 
     private fun createSectionHeader(label: String): TextView {
@@ -387,9 +397,14 @@ class SettingsActivity : AppCompatActivity() {
                 android.R.layout.simple_spinner_dropdown_item,
                 options
             )
+            var initialized = false
             setSelection(selectedIndex, false)
             onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
                 override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
+                    if (!initialized) {
+                        initialized = true
+                        return
+                    }
                     onSelected(pos)
                 }
                 override fun onNothingSelected(parent: AdapterView<*>?) {}

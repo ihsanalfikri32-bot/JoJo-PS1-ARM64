@@ -22,6 +22,7 @@ object NativeCore {
     const val PAD_CROSS    = 1 shl 14
     const val PAD_SQUARE   = 1 shl 15
 
+    external fun nativeGetLastError(): String
     external fun nativeInitCore(systemDir: String, saveDir: String): Boolean
     external fun nativeLoadGame(romPath: String): Boolean
     external fun nativeResetGame()

@@ -33,10 +33,19 @@ class MainActivity : AppCompatActivity() {
     private val ioExecutor: ExecutorService = Executors.newSingleThreadExecutor()
 
     private var readyGameFile: File? = null
-    private val supportedExtensions = setOf("chd", "bin", "iso", "img", "pbp", "zip")
+    private var isCoreReady: Boolean = false
+    private val supportedExtensions = setOf("chd", "bin", "iso", "img", "pbp", "cue", "zip")
 
-    private val pickRomLauncher = registerForActivityResult(
+    private val openDocLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            handleSelectedRomUri(uri)
+        }
+    }
+
+    private val getContentLauncher = registerForActivityResult(
+        ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
         if (uri != null) {
             handleSelectedRomUri(uri)
@@ -46,29 +55,46 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setupLauncherUi()
+        initCoreSafely()
+    }
 
+    override fun onResume() {
+        super.onResume()
+        if (!isCoreReady) {
+            initCoreSafely()
+        }
+    }
+
+    private fun initCoreSafely() {
         val systemDir = File(filesDir, "system").apply { mkdirs() }
         val saveDir = File(filesDir, "saves").apply { mkdirs() }
 
         try {
-            val coreReady = NativeCore.nativeInitCore(systemDir.absolutePath, saveDir.absolutePath)
+            isCoreReady = NativeCore.nativeInitCore(systemDir.absolutePath, saveDir.absolutePath)
             val cfg = EmulatorPrefs.load(this)
             EmulatorPrefs.syncToNative(cfg)
 
-            if (coreReady) {
-                importButton.isEnabled = true
-                settingsButton.isEnabled = true
+            if (isCoreReady) {
                 restorePreviouslyImportedGame()
             } else {
-                statusText.text = "Gagal menginisialisasi Core PS1 atau BIOS tertanam."
-                importButton.isEnabled = false
+                val err = runCatching { NativeCore.nativeGetLastError() }.getOrDefault("")
                 playButton.visibility = View.GONE
+                statusText.text = if (err.isNotEmpty()) {
+                    "Peringatan Core: $err
+Tekan IMPORT GAME untuk memilih ROM."
+                } else {
+                    "Core belum siap, tetapi kamu tetap bisa tekan IMPORT GAME."
+                }
             }
         } catch (t: Throwable) {
-            statusText.text = "Gagal memuat library native ARM64:\n${t.message}"
-            importButton.isEnabled = false
+            isCoreReady = false
             playButton.visibility = View.GONE
+            statusText.text = "Info Native: ${t.message ?: "library belum dimuat"}
+Tekan IMPORT GAME."
         }
+
+        importButton.isEnabled = true
+        settingsButton.isEnabled = true
     }
 
     private fun restorePreviouslyImportedGame() {
@@ -80,12 +106,14 @@ class MainActivity : AppCompatActivity() {
                 readyGameFile = file
                 playButton.visibility = View.VISIBLE
                 playButton.isEnabled = true
-                statusText.text = "BIOS PS1 & Core ARM64 siap.\nGame tersimpan: ${file.name}"
+                statusText.text = "BIOS PS1 & Core ARM64 siap.
+Game tersimpan: ${file.name}"
                 return
             }
         }
         playButton.visibility = View.GONE
-        statusText.text = "BIOS PS1 sudah tertanam otomatis.\nImpor file game (.bin, .chd, .iso, .zip) untuk langsung bermain."
+        statusText.text = "BIOS PS1 sudah tertanam otomatis.
+Impor file game (.chd, .bin, .iso, .zip) untuk langsung bermain."
     }
 
     private fun setupLauncherUi() {
@@ -127,14 +155,14 @@ class MainActivity : AppCompatActivity() {
         }
 
         importButton = Button(this).apply {
-            text = "IMPORT GAME (.BIN / .CHD / .ZIP)"
+            text = "IMPORT GAME (.CHD / .BIN / .ZIP)"
             isAllCaps = true
             typeface = Typeface.DEFAULT_BOLD
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.parseColor("#2563EB"))
             setPadding(dp(28), dp(16), dp(28), dp(16))
-            isEnabled = false
+            isEnabled = true
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -142,7 +170,7 @@ class MainActivity : AppCompatActivity() {
                 topMargin = dp(14)
             }
             setOnClickListener {
-                pickRomLauncher.launch(arrayOf("*/*"))
+                openRomPickerWithFallback()
             }
         }
 
@@ -152,6 +180,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.parseColor("#334155"))
             setPadding(dp(28), dp(14), dp(28), dp(14))
+            isEnabled = true
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -177,6 +206,22 @@ class MainActivity : AppCompatActivity() {
         setContentView(root)
     }
 
+    private fun openRomPickerWithFallback() {
+        try {
+            openDocLauncher.launch(arrayOf("*/*"))
+        } catch (_: Exception) {
+            try {
+                getContentLauncher.launch("*/*")
+            } catch (e: Exception) {
+                Toast.makeText(
+                    this,
+                    "Tidak dapat membuka pengelola file: ${e.message}",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
     private fun launchGameScreen() {
         val game = readyGameFile
         if (game == null || !game.exists()) {
@@ -185,13 +230,23 @@ class MainActivity : AppCompatActivity() {
         }
         setLoadingState(true, "Memuat ROM ke Core PS1...")
         ioExecutor.execute {
-            val loaded = NativeCore.nativeLoadGame(game.absolutePath)
+            val loaded = try {
+                if (!isCoreReady) {
+                    val sysDir = File(filesDir, "system").apply { mkdirs() }
+                    val saveDir = File(filesDir, "saves").apply { mkdirs() }
+                    isCoreReady = NativeCore.nativeInitCore(sysDir.absolutePath, saveDir.absolutePath)
+                }
+                NativeCore.nativeLoadGame(game.absolutePath)
+            } catch (_: Throwable) {
+                false
+            }
+            val nativeErr = runCatching { NativeCore.nativeGetLastError() }.getOrDefault("")
             updateUiSafe(
                 loading = false,
                 message = if (loaded) {
                     "Game siap dimainkan: ${game.name}"
                 } else {
-                    "Core gagal memuat ROM: ${game.name}"
+                    "Gagal memuat ROM: ${game.name}${if (nativeErr.isNotEmpty()) "\n$nativeErr" else ""}"
                 },
                 openGameScreen = loaded
             )
@@ -207,11 +262,12 @@ class MainActivity : AppCompatActivity() {
                 val ext = displayName.substringAfterLast('.', "").lowercase(Locale.ROOT)
 
                 if (ext !in supportedExtensions) {
-                    updateUiSafe(false, "Format tidak didukung: .$ext\nGunakan .chd, .bin, .iso, .pbp, atau .zip")
+                    updateUiSafe(false, "Format tidak didukung: .$ext
+Gunakan .chd, .bin, .iso, .pbp, .cue, atau .zip")
                     return@execute
                 }
 
-                val romCacheDir = File(cacheDir, "imported_roms").apply {
+                val romCacheDir = File(filesDir, "imported_roms").apply {
                     if (exists()) deleteRecursively()
                     mkdirs()
                 }
@@ -227,21 +283,30 @@ class MainActivity : AppCompatActivity() {
                     return@execute
                 }
 
-                val launched = NativeCore.nativeLoadGame(importedFile.absolutePath)
-                if (launched) {
-                    readyGameFile = importedFile
-                    getSharedPreferences("psx_launcher_prefs", MODE_PRIVATE)
-                        .edit()
-                        .putString("last_rom_path", importedFile.absolutePath)
-                        .apply()
+                readyGameFile = importedFile
+                getSharedPreferences("psx_launcher_prefs", MODE_PRIVATE)
+                    .edit()
+                    .putString("last_rom_path", importedFile.absolutePath)
+                    .apply()
+
+                val launched = try {
+                    if (!isCoreReady) {
+                        val sysDir = File(filesDir, "system").apply { mkdirs() }
+                        val saveDir = File(filesDir, "saves").apply { mkdirs() }
+                        isCoreReady = NativeCore.nativeInitCore(sysDir.absolutePath, saveDir.absolutePath)
+                    }
+                    NativeCore.nativeLoadGame(importedFile.absolutePath)
+                } catch (_: Throwable) {
+                    false
                 }
 
+                val nativeErr = runCatching { NativeCore.nativeGetLastError() }.getOrDefault("")
                 updateUiSafe(
                     loading = false,
                     message = if (launched) {
                         "Game dimuat: ${importedFile.name}"
                     } else {
-                        "Core gagal menjalankan ROM: ${importedFile.name}"
+                        "Game tersimpan: ${importedFile.name}${if (nativeErr.isNotEmpty()) "\n$nativeErr" else ""}"
                     },
                     openGameScreen = launched
                 )
@@ -287,8 +352,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun extractZipRom(zipUri: Uri, destDir: File): File? {
         val canonicalDestDir = destDir.canonicalPath + File.separator
-        val gameExts = setOf("chd", "bin", "iso", "img", "pbp")
-        var primaryRom: File? = null
+        val discExts = setOf("chd", "bin", "iso", "img", "pbp")
+        var cueFile: File? = null
+        var largestDiscFile: File? = null
 
         contentResolver.openInputStream(zipUri)?.use { rawIn ->
             ZipInputStream(rawIn).use { zis ->
@@ -318,15 +384,17 @@ class MainActivity : AppCompatActivity() {
                     zis.closeEntry()
 
                     val entryExt = outFile.extension.lowercase(Locale.ROOT)
-                    if (entryExt in gameExts) {
-                        if (primaryRom == null || outFile.length() > primaryRom!!.length()) {
-                            primaryRom = outFile
+                    if (entryExt == "cue" && cueFile == null) {
+                        cueFile = outFile
+                    } else if (entryExt in discExts) {
+                        if (largestDiscFile == null || outFile.length() > largestDiscFile!!.length()) {
+                            largestDiscFile = outFile
                         }
                     }
                 }
             }
         }
-        return primaryRom
+        return cueFile ?: largestDiscFile
     }
 
     private fun queryDisplayName(uri: Uri): String? {
