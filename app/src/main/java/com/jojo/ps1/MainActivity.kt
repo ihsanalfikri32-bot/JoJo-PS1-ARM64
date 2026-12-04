@@ -197,7 +197,7 @@ class MainActivity : AppCompatActivity() {
         glassCard.addView(importButton)
 
         val settingsButton = Button(this).apply {
-            text = "⚙  PENGATURAN & CHEAT"
+            text = "⚙  PENGATURAN & BOT AI"
             typeface = Typeface.MONOSPACE
             paint.isFakeBoldText = true
             setTextColor(Color.parseColor("#F1F5F9"))
