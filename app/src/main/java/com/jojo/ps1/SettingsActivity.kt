@@ -296,7 +296,7 @@ class SettingsActivity : AppCompatActivity() {
     private fun createGlass3dCardDrawable(): LayerDrawable {
         val shadow = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(10f).toFloat()
+            cornerRadius = dp(10).toFloat()
             setColor(Color.parseColor("#04070D"))
         }
         val glassBody = GradientDrawable(
@@ -307,7 +307,7 @@ class SettingsActivity : AppCompatActivity() {
             )
         ).apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(10f).toFloat()
+            cornerRadius = dp(10).toFloat()
             setStroke(dp(1), Color.parseColor("#475569"))
         }
         return LayerDrawable(arrayOf(shadow, glassBody)).apply {
@@ -318,12 +318,12 @@ class SettingsActivity : AppCompatActivity() {
     private fun create3dPixelButtonDrawable(faceColor: Int, lipColor: Int): LayerDrawable {
         val lip = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(8f).toFloat()
+            cornerRadius = dp(8).toFloat()
             setColor(lipColor)
         }
         val face = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(8f).toFloat()
+            cornerRadius = dp(8).toFloat()
             setColor(faceColor)
             setStroke(dp(1), Color.argb(120, 255, 255, 255))
         }
