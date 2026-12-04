@@ -53,9 +53,12 @@ jobs:
           # Android NDK menyatukan pthread ke dalam libc (tidak ada -lpthread terpisah)
           sed -i 's/-lpthread//g' Makefile.libretro
 
-          # Kompilasi modul libretro-common tambahan yang dibutuhkan (dir_list_new, VFS, string_list, file_path)
+          # Kompilasi modul libretro-common tambahan yang dibutuhkan Android
           mkdir -p /tmp/lr_extra
           EXTRA_SRCS=(
+            "deps/libretro-common/compat/compat_strcasestr.c"
+            "deps/libretro-common/compat/compat_strl.c"
+            "deps/libretro-common/compat/compat_posix_string.c"
             "deps/libretro-common/lists/dir_list.c"
             "deps/libretro-common/lists/string_list.c"
             "deps/libretro-common/file/file_path.c"
@@ -69,6 +72,28 @@ jobs:
               EXTRA_OBJS+=("$obj")
             fi
           done
+
+          # Weak fallback untuk compat_strcasestr agar terjamin ada di semua versi libretro-common
+          cat << 'SHIM_EOF' > /tmp/lr_extra/compat_shim.c
+          #include <ctype.h>
+          #include <stddef.h>
+          __attribute__((weak)) char *compat_strcasestr(const char *haystack, const char *needle) {
+              if (!haystack || !needle) return NULL;
+              if (!*needle) return (char *)haystack;
+              for (; *haystack; ++haystack) {
+                  const char *h = haystack;
+                  const char *n = needle;
+                  while (*h && *n && tolower((unsigned char)*h) == tolower((unsigned char)*n)) {
+                      ++h;
+                      ++n;
+                  }
+                  if (!*n) return (char *)haystack;
+              }
+              return NULL;
+          }
+          SHIM_EOF
+          "$CC_BIN" -O2 -fPIC -c /tmp/lr_extra/compat_shim.c -o /tmp/lr_extra/compat_shim.o
+          EXTRA_OBJS+=("/tmp/lr_extra/compat_shim.o")
 
           if ! make -j"$(nproc)" -f Makefile.libretro \
               platform=unix \
@@ -94,7 +119,7 @@ jobs:
               AR="$AR_BIN"
           fi
 
-          # Tautkan ulang shared library dengan objek libretro-common tambahan agar simbol seperti dir_list_new tersedia
+          # Tautkan ulang shared library dengan objek libretro-common tambahan
           "$CXX_BIN" -shared -Wl,--gc-sections -Wl,--allow-multiple-definition \
             $(find obj -name "*.o") "${EXTRA_OBJS[@]}" \
             -lm -ldl -llog -o pcsx_rearmed_libretro.so
@@ -117,7 +142,7 @@ jobs:
               return syms
 
           defined_in_so = get_defined(so_path)
-          for req in ["retro_init", "retro_load_game", "retro_run", "dir_list_new"]:
+          for req in ["retro_init", "retro_load_game", "retro_run", "dir_list_new", "compat_strcasestr"]:
               if req not in defined_in_so:
                   print(f"ERROR: Simbol wajib tidak ditemukan di {so_path}: {req}", file=sys.stderr)
                   sys.exit(1)
@@ -139,7 +164,7 @@ jobs:
               print("ERROR: Simbol unresolved yang tidak ada di Android NDK:", missing, file=sys.stderr)
               sys.exit(1)
 
-          print("OK: Seluruh simbol libpcsx_rearmed.so terverifikasi lengkap (termasuk dir_list_new)!")
+          print("OK: Seluruh simbol libpcsx_rearmed.so terverifikasi 100% lengkap!")
           EOF
 
           mkdir -p "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a"
