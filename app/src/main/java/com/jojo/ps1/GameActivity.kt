@@ -1,277 +1,547 @@
 package com.jojo.psx
 
-import android.content.Context
+import android.Manifest
+import android.app.AlertDialog
 import android.content.Intent
-import android.content.pm.ActivityInfo
-import android.graphics.Bitmap
+import android.content.pm.PackageManager
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorFilter
 import android.graphics.Paint
-import android.graphics.RectF
+import android.graphics.PixelFormat
 import android.graphics.Typeface
-import android.media.AudioAttributes
-import android.media.AudioFormat
-import android.media.AudioManager
-import android.media.AudioTrack
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.SystemClock
+import android.os.Environment
+import android.provider.OpenableColumns
+import android.provider.Settings
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
-import android.view.WindowManager
-import android.widget.FrameLayout
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import java.io.File
+import java.io.FileOutputStream
 
-class GameActivity : AppCompatActivity() {
+class MainActivity : AppCompatActivity() {
 
-    companion object {
-        const val EXTRA_EDIT_HUD_LAYOUT = "extra_edit_hud_layout"
+    private lateinit var statusText: TextView
+    private lateinit var saveFolderInfoText: TextView
+    private lateinit var playButton: Button
+    private lateinit var grantStorageButton: Button
+
+    private var importedRomFile: File? = null
+    private var coreReady: Boolean = false
+    private var initErrorDetail: String = ""
+    private var promptedStorageOnce = false
+
+    private val pickRomLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            importRomFromUri(uri)
+        }
     }
 
-    private lateinit var gameSurfaceView: GameSurfaceView
-    private lateinit var overlayView: PsxOverlayView
-    private lateinit var fpsText: TextView
-
-    private var isEditLayoutMode = false
-    private var config = EmulatorConfig()
-
-    @Volatile
-    private var emuRunning = false
-    private var emuThread: Thread? = null
-
-    @Volatile
-    private var currentFps = 60
-
-    private var audioTrack: AudioTrack? = null
+    private val legacyStoragePermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        val dir = resolveAndCreateJojoSaveFolder()
+        runCatching { NativeCore.nativeUpdateSaveDir(dir.absolutePath) }
+        updateLauncherUi()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        hideSystemBars()
 
-        isEditLayoutMode = intent.getBooleanExtra(EXTRA_EDIT_HUD_LAYOUT, false)
-        config = EmulatorPrefs.load(this)
-        EmulatorPrefs.syncToNative(config)
-
-        val root = FrameLayout(this).apply {
-            setBackgroundColor(Color.BLACK)
+        val scroll = ScrollView(this).apply {
+            background = createPixelGridBackdrop()
+            isFillViewport = true
         }
 
-        gameSurfaceView = GameSurfaceView(this).apply {
-            setFilterBitmap(config.bilinearFiltering)
+        val outer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(22), dp(28), dp(22), dp(28))
         }
-        root.addView(
-            gameSurfaceView,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
+
+        val glassCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            background = createGlass3dPanelDrawable()
+            setPadding(dp(22), dp(26), dp(22), dp(26))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
             )
-        )
-
-        overlayView = PsxOverlayView(this).apply {
-            isEditMode = isEditLayoutMode
-            setHudOpacity(config.hudOpacity)
-            onOpenSettings = {
-                startActivity(Intent(this@GameActivity, SettingsActivity::class.java))
-            }
-            onExitGame = {
-                runCatching { NativeCore.nativeSaveMemoryCard() }
-                finish()
-            }
-            onSaveLayoutDone = {
-                Toast.makeText(this@GameActivity, "Posisi tombol disimpan", Toast.LENGTH_SHORT).show()
-                if (isEditLayoutMode) {
-                    finish()
-                }
-            }
         }
-        root.addView(
-            overlayView,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-            )
-        )
 
-        fpsText = TextView(this).apply {
-            text = if (isEditLayoutMode) "ATUR TOMBOL" else "60 FPS"
-            setTextColor(Color.parseColor("#A7F3D0"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+        val badge = TextView(this).apply {
+            text = "ARCADE EDITION"
+            setTextColor(Color.parseColor("#7DD3FC"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             typeface = Typeface.MONOSPACE
-            setPadding(dp(12), dp(8), dp(12), dp(8))
+            paint.isFakeBoldText = true
+            setPadding(dp(12), dp(5), dp(12), dp(5))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(6).toFloat()
+                setColor(Color.parseColor("#1E293B"))
+                setStroke(dp(1), Color.parseColor("#38BDF8"))
+            }
         }
-        root.addView(
-            fpsText,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP or Gravity.START
-            )
-        )
+        glassCard.addView(badge)
 
-        setContentView(root)
+        val title = TextView(this).apply {
+            text = "JOJO PS1"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 30f)
+            typeface = Typeface.MONOSPACE
+            paint.isFakeBoldText = true
+            gravity = Gravity.CENTER
+            setPadding(0, dp(12), 0, dp(4))
+        }
+        glassCard.addView(title)
+
+        statusText = TextView(this).apply {
+            text = "Menyiapkan game..."
+            setTextColor(Color.parseColor("#CBD5E1"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(8).toFloat()
+                setColor(Color.parseColor("#0F172A"))
+                setStroke(dp(1), Color.parseColor("#334155"))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(10)
+                bottomMargin = dp(16)
+            }
+        }
+        glassCard.addView(statusText)
+
+        grantStorageButton = Button(this).apply {
+            text = "IZINKAN FOLDER SAVE (Game JoJo)"
+            typeface = Typeface.MONOSPACE
+            paint.isFakeBoldText = true
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            background = create3dPixelButtonDrawable(Color.parseColor("#D97706"), Color.parseColor("#78350F"))
+            setPadding(dp(16), dp(13), dp(16), dp(13))
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(12)
+            }
+            setOnClickListener {
+                requestInternalStoragePermission()
+            }
+        }
+        glassCard.addView(grantStorageButton)
+
+        playButton = Button(this).apply {
+            text = "▶  MAIN SEKARANG"
+            typeface = Typeface.MONOSPACE
+            paint.isFakeBoldText = true
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
+            background = create3dPixelButtonDrawable(Color.parseColor("#16A34A"), Color.parseColor("#14532D"))
+            setPadding(dp(20), dp(16), dp(20), dp(16))
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(12)
+            }
+            setOnClickListener {
+                launchCurrentRom()
+            }
+        }
+        glassCard.addView(playButton)
+
+        val importButton = Button(this).apply {
+            text = "PILIH FILE GAME"
+            typeface = Typeface.MONOSPACE
+            paint.isFakeBoldText = true
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
+            background = create3dPixelButtonDrawable(Color.parseColor("#2563EB"), Color.parseColor("#1E3A8A"))
+            setPadding(dp(20), dp(15), dp(20), dp(15))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(12)
+            }
+            setOnClickListener {
+                pickRomLauncher.launch(arrayOf("*/*"))
+            }
+        }
+        glassCard.addView(importButton)
+
+        val settingsButton = Button(this).apply {
+            text = "⚙  PENGATURAN & CHEAT"
+            typeface = Typeface.MONOSPACE
+            paint.isFakeBoldText = true
+            setTextColor(Color.parseColor("#F1F5F9"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            background = create3dPixelButtonDrawable(Color.parseColor("#334155"), Color.parseColor("#0F172A"))
+            setPadding(dp(20), dp(14), dp(20), dp(14))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            setOnClickListener {
+                startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
+            }
+        }
+        glassCard.addView(settingsButton)
+
+        saveFolderInfoText = TextView(this).apply {
+            text = "Folder Save: /storage/emulated/0/Game JoJo"
+            setTextColor(Color.parseColor("#94A3B8"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(16), 0, 0)
+        }
+        glassCard.addView(saveFolderInfoText)
+
+        outer.addView(glassCard)
+        scroll.addView(outer)
+        setContentView(scroll)
+
+        initializeCoreAndRestoreRom()
+        promptStoragePermissionIfNeeded()
     }
 
     override fun onResume() {
         super.onResume()
-        hideSystemBars()
-        config = EmulatorPrefs.load(this)
-        EmulatorPrefs.syncToNative(config)
-        gameSurfaceView.setFilterBitmap(config.bilinearFiltering)
-        overlayView.setHudOpacity(config.hudOpacity)
-        overlayView.reloadSavedLayout()
+        val saveDir = resolveAndCreateJojoSaveFolder()
+        runCatching { NativeCore.nativeUpdateSaveDir(saveDir.absolutePath) }
 
-        if (!isEditLayoutMode) {
-            initAudioTrack()
-            startEmulationLoop()
+        val cfg = EmulatorPrefs.load(this)
+        EmulatorPrefs.syncToNative(cfg)
+        restorePreviouslyImportedRom()
+        updateLauncherUi()
+    }
+
+    private fun hasInternalStorageAccess(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Environment.isExternalStorageManager()
+        } else {
+            ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE
+            ) == PackageManager.PERMISSION_GRANTED
         }
     }
 
-    override fun onPause() {
-        super.onPause()
-        stopEmulationLoop()
-        releaseAudioTrack()
-        runCatching { NativeCore.nativeSaveMemoryCard() }
+    private fun promptStoragePermissionIfNeeded() {
+        if (hasInternalStorageAccess() || promptedStorageOnce) return
+        promptedStorageOnce = true
+
+        AlertDialog.Builder(this)
+            .setTitle("Izin Penyimpanan Internal")
+            .setMessage(
+                "Izinkan akses penyimpanan internal agar aplikasi dapat membuat folder \"Game JoJo\" " +
+                    "secara otomatis untuk menyimpan progres Save Data Story Mode Anda secara permanen."
+            )
+            .setPositiveButton("IZINKAN") { _, _ ->
+                requestInternalStoragePermission()
+            }
+            .setNegativeButton("NANTI", null)
+            .show()
     }
 
-    override fun onDestroy() {
-        stopEmulationLoop()
-        releaseAudioTrack()
-        runCatching { NativeCore.nativeSaveMemoryCard() }
-        super.onDestroy()
+    private fun requestInternalStoragePermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val opened = runCatching {
+                val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                    data = Uri.parse("package:$packageName")
+                }
+                startActivity(intent)
+                true
+            }.getOrDefault(false)
+
+            if (!opened) {
+                runCatching {
+                    startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                }
+            }
+        } else {
+            legacyStoragePermLauncher.launch(
+                arrayOf(
+                    Manifest.permission.READ_EXTERNAL_STORAGE,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE
+                )
+            )
+        }
     }
 
     @Suppress("DEPRECATION")
-    private fun hideSystemBars() {
-        window.decorView.systemUiVisibility = (
-            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                or View.SYSTEM_UI_FLAG_FULLSCREEN
-                or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-            )
-    }
-
-    private fun initAudioTrack() {
-        if (!config.soundEnabled) return
-        runCatching {
-            val sampleRate = 44100
-            val minBuf = AudioTrack.getMinBufferSize(
-                sampleRate,
-                AudioFormat.CHANNEL_OUT_STEREO,
-                AudioFormat.ENCODING_PCM_16BIT
-            ).coerceAtLeast(4096)
-
-            audioTrack = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                AudioTrack.Builder()
-                    .setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_GAME)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                            .build()
-                    )
-                    .setAudioFormat(
-                        AudioFormat.Builder()
-                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                            .setSampleRate(sampleRate)
-                            .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
-                            .build()
-                    )
-                    .setBufferSizeInBytes(minBuf * 2)
-                    .setTransferMode(AudioTrack.MODE_STREAM)
-                    .build()
-            } else {
-                @Suppress("DEPRECATION")
-                AudioTrack(
-                    AudioManager.STREAM_MUSIC,
-                    sampleRate,
-                    AudioFormat.CHANNEL_OUT_STEREO,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                    minBuf * 2,
-                    AudioTrack.MODE_STREAM
-                )
-            }
-            audioTrack?.play()
-        }
-    }
-
-    private fun releaseAudioTrack() {
-        runCatching {
-            audioTrack?.pause()
-            audioTrack?.flush()
-            audioTrack?.release()
-        }
-        audioTrack = null
-    }
-
-    private fun startEmulationLoop() {
-        if (emuRunning) return
-        emuRunning = true
-
-        emuThread = Thread({
-            var pixelBuf = IntArray(320 * 240)
-            val audioBuf = ShortArray(8192)
-            var frameCounter = 0
-            var fpsTimer = SystemClock.elapsedRealtime()
-            val targetFrameMs = 16L
-
-            while (emuRunning) {
-                val frameStart = SystemClock.elapsedRealtime()
-
-                NativeCore.nativeRunFrame()
-
-                val w = NativeCore.nativeGetVideoWidth().coerceIn(64, 2048)
-                val h = NativeCore.nativeGetVideoHeight().coerceIn(64, 2048)
-                val needed = w * h
-                if (pixelBuf.size < needed) {
-                    pixelBuf = IntArray(needed)
-                }
-
-                val copied = NativeCore.nativeCopyVideoFrame(pixelBuf)
-                if (copied >= needed) {
-                    gameSurfaceView.submitFrame(pixelBuf, w, h)
-                }
-
-                val sampleCount = NativeCore.nativeReadAudioSamples(audioBuf)
-                if (sampleCount > 0 && config.soundEnabled) {
+    private fun resolveAndCreateJojoSaveFolder(): File {
+        if (hasInternalStorageAccess()) {
+            val externalRoot = Environment.getExternalStorageDirectory()
+            val jojoFolder = File(externalRoot, "Game JoJo")
+            if (jojoFolder.exists() || jojoFolder.mkdirs()) {
+                val infoFile = File(jojoFolder, "INFO_SAVE_JOJO.txt")
+                if (!infoFile.exists()) {
                     runCatching {
-                        audioTrack?.write(audioBuf, 0, sampleCount)
+                        infoFile.writeText(
+                            "Folder resmi penyimpanan Save Data JoJo's Bizarre Adventure PS1.\n" +
+                                "Jangan hapus file card1.mcd dan *.srm agar progres Story Mode tetap tersimpan.\n"
+                        )
                     }
                 }
-
-                frameCounter++
-                val now = SystemClock.elapsedRealtime()
-                if (now - fpsTimer >= 1000L) {
-                    currentFps = frameCounter
-                    frameCounter = 0
-                    fpsTimer = now
-                    runOnUiThread {
-                        fpsText.text = "$currentFps FPS"
-                    }
-                }
-
-                val elapsed = SystemClock.elapsedRealtime() - frameStart
-                if (elapsed < targetFrameMs) {
-                    SystemClock.sleep(targetFrameMs - elapsed)
-                }
+                return jojoFolder
             }
-        }, "JoJoPsxEmuThread").apply {
-            priority = Thread.MAX_PRIORITY
-            start()
+        }
+        return File(filesDir, "Game JoJo").apply { mkdirs() }
+    }
+
+    private fun initializeCoreAndRestoreRom() {
+        val sysDir = File(filesDir, "system").apply { mkdirs() }
+        val saveDir = resolveAndCreateJojoSaveFolder()
+
+        initErrorDetail = ""
+        coreReady = try {
+            val ok = NativeCore.nativeInitCore(sysDir.absolutePath, saveDir.absolutePath)
+            if (!ok) {
+                initErrorDetail = NativeCore.nativeGetLastError()
+            }
+            ok
+        } catch (t: Throwable) {
+            initErrorDetail = "${t.javaClass.simpleName}: ${t.message ?: "Gagal memuat"}"
+            false
+        }
+
+        val cfg = EmulatorPrefs.load(this)
+        EmulatorPrefs.syncToNative(cfg)
+
+        restorePreviouslyImportedRom()
+        updateLauncherUi()
+    }
+
+    private fun restorePreviouslyImportedRom() {
+        val savedPath = getSharedPreferences("psx_launcher_prefs", MODE_PRIVATE)
+            .getString("last_rom_path", null)
+        if (!savedPath.isNullOrBlank()) {
+            val f = File(savedPath)
+            if (f.exists() && f.length() > 0L) {
+                importedRomFile = f
+                return
+            }
+        }
+        val romDir = File(filesDir, "roms")
+        val existing = romDir.listFiles()?.firstOrNull { it.isFile && it.length() > 0L }
+        if (existing != null) {
+            importedRomFile = existing
         }
     }
 
-    private fun stopEmulationLoop() {
-        emuRunning = false
-        runCatching {
-            emuThread?.join(500L)
+    private fun updateLauncherUi() {
+        val hasStorage = hasInternalStorageAccess()
+        grantStorageButton.visibility = if (hasStorage) View.GONE else View.VISIBLE
+
+        val saveFolder = resolveAndCreateJojoSaveFolder()
+        saveFolderInfoText.text = if (hasStorage) {
+            "Folder Save Aktif:\n${saveFolder.absolutePath}"
+        } else {
+            "Izin penyimpanan internal belum aktif (ketuk tombol oranye di atas)"
         }
-        emuThread = null
+
+        val rom = importedRomFile
+        if (rom != null && rom.exists()) {
+            playButton.visibility = View.VISIBLE
+            statusText.text = if (coreReady) {
+                "Game Siap:\n${rom.name}"
+            } else {
+                val err = initErrorDetail.ifBlank { "Sistem belum siap" }
+                "Game Terpasang: ${rom.name}\n$err"
+            }
+        } else {
+            playButton.visibility = View.GONE
+            statusText.text = if (coreReady) {
+                "Pilih file game (.chd / .bin / .zip) untuk mulai bermain"
+            } else {
+                val err = initErrorDetail.ifBlank { "Sistem belum siap" }
+                "$err\nPilih file game untuk mulai"
+            }
+        }
+    }
+
+    private fun importRomFromUri(uri: Uri) {
+        statusText.text = "Menyalin file game..."
+        val rawName = resolveDisplayName(uri) ?: "game_ps1.bin"
+        val dotIdx = rawName.lastIndexOf('.')
+        val safeName = if (dotIdx > 0) {
+            val base = rawName.substring(0, dotIdx).replace(Regex("[^A-Za-z0-9._-]"), "_")
+            val ext = rawName.substring(dotIdx)
+            "$base$ext"
+        } else {
+            rawName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        }
+
+        val romDir = File(filesDir, "roms").apply { mkdirs() }
+        val targetFile = File(romDir, safeName)
+
+        val copied = runCatching {
+            contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(targetFile).use { output ->
+                    input.copyTo(output, bufferSize = 65536)
+                }
+            } != null
+        }.getOrDefault(false)
+
+        if (!copied || !targetFile.exists() || targetFile.length() == 0L) {
+            Toast.makeText(this, "Gagal menyalin file game", Toast.LENGTH_LONG).show()
+            updateLauncherUi()
+            return
+        }
+
+        importedRomFile = targetFile
+        getSharedPreferences("psx_launcher_prefs", MODE_PRIVATE)
+            .edit()
+            .putString("last_rom_path", targetFile.absolutePath)
+            .apply()
+
+        Toast.makeText(this, "Game siap dimainkan", Toast.LENGTH_SHORT).show()
+        updateLauncherUi()
+    }
+
+    private fun launchCurrentRom() {
+        val rom = importedRomFile
+        if (rom == null || !rom.exists()) {
+            Toast.makeText(this, "Pilih file game terlebih dahulu", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val saveFolder = resolveAndCreateJojoSaveFolder()
+        runCatching { NativeCore.nativeUpdateSaveDir(saveFolder.absolutePath) }
+
+        if (!coreReady) {
+            initializeCoreAndRestoreRom()
+        }
+
+        var loadError = ""
+        val loaded = try {
+            val ok = NativeCore.nativeLoadGame(rom.absolutePath)
+            if (!ok) {
+                loadError = NativeCore.nativeGetLastError()
+            }
+            ok
+        } catch (t: Throwable) {
+            loadError = "${t.javaClass.simpleName}: ${t.message ?: "Gagal membuka game"}"
+            false
+        }
+
+        if (!loaded) {
+            val detail = loadError.ifBlank { initErrorDetail }.ifBlank { "File game tidak didukung" }
+            statusText.text = "Gagal membuka game:\n$detail"
+            return
+        }
+
+        val cfg = EmulatorPrefs.load(this)
+        EmulatorPrefs.syncToNative(cfg)
+
+        startActivity(Intent(this, GameActivity::class.java))
+    }
+
+    private fun resolveDisplayName(uri: Uri): String? {
+        contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (idx >= 0 && cursor.moveToFirst()) {
+                return cursor.getString(idx)
+            }
+        }
+        return uri.lastPathSegment?.substringAfterLast('/')
+    }
+
+    private fun createPixelGridBackdrop(): Drawable {
+        val step = dp(18)
+        return object : Drawable() {
+            private val bgPaint = Paint().apply { color = Color.parseColor("#080C15") }
+            private val gridPaint = Paint().apply {
+                color = Color.argb(26, 125, 211, 252)
+                strokeWidth = 1f
+            }
+
+            override fun draw(canvas: Canvas) {
+                canvas.drawRect(bounds, bgPaint)
+                var x = 0
+                while (x <= bounds.width()) {
+                    canvas.drawLine(x.toFloat(), 0f, x.toFloat(), bounds.height().toFloat(), gridPaint)
+                    x += step
+                }
+                var y = 0
+                while (y <= bounds.height()) {
+                    canvas.drawLine(0f, y.toFloat(), bounds.width().toFloat(), y.toFloat(), gridPaint)
+                    y += step
+                }
+            }
+
+            override fun setAlpha(alpha: Int) {}
+            override fun setColorFilter(colorFilter: ColorFilter?) {}
+            @Deprecated("Deprecated in Java")
+            override fun getOpacity(): Int = PixelFormat.OPAQUE
+        }
+    }
+
+    private fun createGlass3dPanelDrawable(): LayerDrawable {
+        val shadow = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(12).toFloat()
+            setColor(Color.parseColor("#03060C"))
+        }
+        val glass = GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(
+                Color.parseColor("#E61E293B"),
+                Color.parseColor("#E60F172A")
+            )
+        ).apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(12).toFloat()
+            setStroke(dp(1), Color.parseColor("#64748B"))
+        }
+        return LayerDrawable(arrayOf(shadow, glass)).apply {
+            setLayerInset(1, 0, 0, 0, dp(5))
+        }
+    }
+
+    private fun create3dPixelButtonDrawable(faceColor: Int, lipColor: Int): LayerDrawable {
+        val lip = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(8).toFloat()
+            setColor(lipColor)
+        }
+        val face = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(8).toFloat()
+            setColor(faceColor)
+            setStroke(dp(1), Color.argb(135, 255, 255, 255))
+        }
+        return LayerDrawable(arrayOf(lip, face)).apply {
+            setLayerInset(1, 0, 0, 0, dp(5))
+        }
     }
 
     private fun dp(value: Int): Int {
@@ -280,53 +550,5 @@ class GameActivity : AppCompatActivity() {
             value.toFloat(),
             resources.displayMetrics
         ).toInt()
-    }
-
-    private class GameSurfaceView(context: Context) : View(context) {
-        private val lock = Any()
-        private var frameBitmap: Bitmap? = null
-        private val dstRect = RectF()
-        private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
-
-        fun setFilterBitmap(enabled: Boolean) {
-            paint.isFilterBitmap = enabled
-            postInvalidate()
-        }
-
-        fun submitFrame(pixels: IntArray, width: Int, height: Int) {
-            synchronized(lock) {
-                var bmp = frameBitmap
-                if (bmp == null || bmp.width != width || bmp.height != height) {
-                    bmp?.recycle()
-                    bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-                    frameBitmap = bmp
-                }
-                bmp.setPixels(pixels, 0, width, 0, 0, width, height)
-            }
-            postInvalidate()
-        }
-
-        override fun onDraw(canvas: Canvas) {
-            super.onDraw(canvas)
-            canvas.drawColor(Color.BLACK)
-            synchronized(lock) {
-                val bmp = frameBitmap ?: return
-                val viewW = width.toFloat()
-                val viewH = height.toFloat()
-                if (viewW <= 0f || viewH <= 0f) return
-
-                val targetAspect = 4f / 3f
-                var drawW = viewH * targetAspect
-                var drawH = viewH
-                if (drawW > viewW) {
-                    drawW = viewW
-                    drawH = viewW / targetAspect
-                }
-                val left = (viewW - drawW) / 2f
-                val top = (viewH - drawH) / 2f
-                dstRect.set(left, top, left + drawW, top + drawH)
-                canvas.drawBitmap(bmp, null, dstRect, paint)
-            }
-        }
     }
 }
