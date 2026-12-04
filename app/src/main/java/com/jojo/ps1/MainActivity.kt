@@ -62,6 +62,8 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         if (!isCoreReady) {
             initCoreSafely()
+        } else {
+            restorePreviouslyImportedGame()
         }
     }
 
@@ -74,21 +76,17 @@ class MainActivity : AppCompatActivity() {
             val cfg = EmulatorPrefs.load(this)
             EmulatorPrefs.syncToNative(cfg)
 
-            if (isCoreReady) {
-                restorePreviouslyImportedGame()
-            } else {
+            restorePreviouslyImportedGame()
+            if (!isCoreReady) {
                 val err = runCatching { NativeCore.nativeGetLastError() }.getOrDefault("")
-                playButton.visibility = View.GONE
-                statusText.text = if (err.isNotEmpty()) {
-                    "Peringatan Core: $err\nTekan IMPORT GAME untuk memilih ROM."
-                } else {
-                    "Core belum siap, tetapi kamu tetap bisa tekan IMPORT GAME."
+                if (err.isNotEmpty()) {
+                    statusText.text = "Peringatan Core: $err"
                 }
             }
         } catch (t: Throwable) {
             isCoreReady = false
-            playButton.visibility = View.GONE
-            statusText.text = "Info Native: ${t.message ?: "library belum dimuat"}\nTekan IMPORT GAME."
+            restorePreviouslyImportedGame()
+            statusText.text = "Info Native: ${t.message ?: "library belum dimuat"}"
         }
 
         importButton.isEnabled = true
@@ -108,6 +106,7 @@ class MainActivity : AppCompatActivity() {
                 return
             }
         }
+        readyGameFile = null
         playButton.visibility = View.GONE
         statusText.text = "BIOS PS1 sudah tertanam otomatis.\nImpor file game (.chd, .bin, .iso, .zip) untuk langsung bermain."
     }
@@ -254,31 +253,42 @@ class MainActivity : AppCompatActivity() {
         setLoadingState(true, "Menyiapkan file game...")
 
         ioExecutor.execute {
+            val stagingDir = File(filesDir, "imported_roms_tmp").apply {
+                if (exists()) deleteRecursively()
+                mkdirs()
+            }
             try {
                 val displayName = queryDisplayName(uri) ?: "game.bin"
                 val ext = displayName.substringAfterLast('.', "").lowercase(Locale.ROOT)
 
                 if (ext !in supportedExtensions) {
+                    stagingDir.deleteRecursively()
                     updateUiSafe(false, "Format tidak didukung: .$ext\nGunakan .chd, .bin, .iso, .pbp, .cue, atau .zip")
                     return@execute
                 }
 
-                val romCacheDir = File(filesDir, "imported_roms").apply {
-                    if (exists()) deleteRecursively()
-                    mkdirs()
-                }
-
-                val importedFile: File? = if (ext == "zip") {
-                    extractZipRom(uri, romCacheDir)
+                val stagedFile: File? = if (ext == "zip") {
+                    extractZipRom(uri, stagingDir)
                 } else {
-                    copyUriToFile(uri, File(romCacheDir, sanitizeFileName(displayName)))
+                    copyUriToFile(uri, File(stagingDir, sanitizeFileName(displayName)))
                 }
 
-                if (importedFile == null || !importedFile.exists() || importedFile.length() == 0L) {
+                if (stagedFile == null || !stagedFile.exists() || stagedFile.length() == 0L) {
+                    stagingDir.deleteRecursively()
                     updateUiSafe(false, "Gagal membaca file ROM atau tidak ada file game valid di dalam arsip.")
                     return@execute
                 }
 
+                val relativePath = stagedFile.relativeTo(stagingDir).path
+                val finalDir = File(filesDir, "imported_roms").apply {
+                    if (exists()) deleteRecursively()
+                }
+                if (!stagingDir.renameTo(finalDir)) {
+                    stagingDir.copyRecursively(finalDir, overwrite = true)
+                    stagingDir.deleteRecursively()
+                }
+
+                val importedFile = File(finalDir, relativePath)
                 readyGameFile = importedFile
                 getSharedPreferences("psx_launcher_prefs", MODE_PRIVATE)
                     .edit()
@@ -308,6 +318,7 @@ class MainActivity : AppCompatActivity() {
                     openGameScreen = launched
                 )
             } catch (e: Exception) {
+                stagingDir.deleteRecursively()
                 updateUiSafe(false, "Terjadi kesalahan saat impor game: ${e.message}")
             }
         }
