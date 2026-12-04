@@ -55,6 +55,11 @@ enum {
     RETRO_PIXEL_FORMAT_XRGB8888 = 1,
     RETRO_PIXEL_FORMAT_RGB565 = 2,
 
+    RETRO_MEMORY_SAVE_RAM = 0,
+    RETRO_MEMORY_RTC = 1,
+    RETRO_MEMORY_SYSTEM_RAM = 2,
+    RETRO_MEMORY_VIDEO_RAM = 3,
+
     RETRO_ENVIRONMENT_GET_CAN_DUPE = 3,
     RETRO_ENVIRONMENT_SET_PERFORMANCE_LEVEL = 8,
     RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY = 9,
@@ -133,14 +138,20 @@ static bool (*fn_retro_unserialize)(const void *data, size_t size) = nullptr;
 static bool (*fn_retro_load_game)(const struct retro_game_info *game) = nullptr;
 static void (*fn_retro_unload_game)(void) = nullptr;
 static void (*fn_retro_get_system_av_info)(struct retro_system_av_info *info) = nullptr;
+static void *(*fn_retro_get_memory_data)(unsigned id) = nullptr;
+static size_t (*fn_retro_get_memory_size)(unsigned id) = nullptr;
 
 static std::mutex g_core_mutex;
 static std::string g_system_dir;
 static std::string g_save_dir;
+static std::string g_memcard_path;
 static std::string g_last_error;
 static bool g_core_initialized = false;
 static bool g_game_loaded = false;
 static int g_pixel_format = RETRO_PIXEL_FORMAT_RGB565;
+
+static std::vector<uint8_t> g_memcard_snapshot;
+static uint32_t g_frame_counter = 0;
 
 static std::atomic<uint32_t> g_joypad_mask{0};
 static std::atomic<int16_t> g_analog_lx{0};
@@ -156,6 +167,12 @@ static std::atomic<int> g_cfg_dithering{1};
 static std::atomic<int> g_cfg_enhanced_res{0};
 static std::atomic<int> g_cfg_analog_mode{0};
 static std::atomic<bool> g_vars_dirty{false};
+
+static std::atomic<bool> g_cheat_inf_hp{false};
+static std::atomic<bool> g_cheat_inf_stand{false};
+static std::atomic<bool> g_cheat_max_super{false};
+static std::atomic<bool> g_cheat_inf_time{false};
+static std::atomic<bool> g_cheat_unlock_all{false};
 
 static std::mutex g_video_mutex;
 static std::vector<uint16_t> g_frame_rgb565;
@@ -181,6 +198,85 @@ static int g_audio_buf_idx = 0;
 static std::mutex g_audio_mutex;
 static std::vector<int16_t> g_audio_ring;
 static size_t g_audio_read_pos = 0;
+
+static void load_memcard_from_disk_locked() {
+    if (!fn_retro_get_memory_data || !fn_retro_get_memory_size || g_memcard_path.empty()) return;
+    void *mem = fn_retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
+    size_t sz = fn_retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
+    if (!mem || sz == 0) return;
+
+    std::ifstream in(g_memcard_path, std::ios::binary | std::ios::ate);
+    if (in.is_open()) {
+        std::streamsize file_sz = in.tellg();
+        if (file_sz > 0) {
+            in.seekg(0, std::ios::beg);
+            size_t to_read = static_cast<size_t>(file_sz) < sz ? static_cast<size_t>(file_sz) : sz;
+            in.read(reinterpret_cast<char *>(mem), static_cast<std::streamsize>(to_read));
+            LOGI("Memory Card PS1 dimuat otomatis (%zu bytes): %s", to_read, g_memcard_path.c_str());
+        }
+    }
+    g_memcard_snapshot.resize(sz);
+    std::memcpy(g_memcard_snapshot.data(), mem, sz);
+}
+
+static void flush_memcard_to_disk_locked(bool force) {
+    if (!g_game_loaded || !fn_retro_get_memory_data || !fn_retro_get_memory_size || g_memcard_path.empty()) return;
+    void *mem = fn_retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
+    size_t sz = fn_retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
+    if (!mem || sz == 0) return;
+
+    if (!force && g_memcard_snapshot.size() == sz && std::memcmp(g_memcard_snapshot.data(), mem, sz) == 0) {
+        return;
+    }
+
+    std::ofstream out(g_memcard_path, std::ios::binary | std::ios::trunc);
+    if (out.is_open()) {
+        out.write(reinterpret_cast<const char *>(mem), static_cast<std::streamsize>(sz));
+        out.flush();
+        g_memcard_snapshot.resize(sz);
+        std::memcpy(g_memcard_snapshot.data(), mem, sz);
+        LOGI("Memory Card PS1 tersimpan otomatis (%zu bytes)", sz);
+    }
+}
+
+static inline void write_ram_u16(uint8_t *ram, size_t ram_size, size_t offset, uint16_t val) {
+    if (offset + 2 <= ram_size) {
+        ram[offset] = static_cast<uint8_t>(val & 0xFFu);
+        ram[offset + 1] = static_cast<uint8_t>((val >> 8) & 0xFFu);
+    }
+}
+
+static void apply_active_cheats_locked() {
+    if (!g_game_loaded || !fn_retro_get_memory_data || !fn_retro_get_memory_size) return;
+    bool c_hp = g_cheat_inf_hp.load(std::memory_order_relaxed);
+    bool c_stand = g_cheat_inf_stand.load(std::memory_order_relaxed);
+    bool c_super = g_cheat_max_super.load(std::memory_order_relaxed);
+    bool c_time = g_cheat_inf_time.load(std::memory_order_relaxed);
+    bool c_unlock = g_cheat_unlock_all.load(std::memory_order_relaxed);
+
+    if (!c_hp && !c_stand && !c_super && !c_time && !c_unlock) return;
+
+    auto *ram = static_cast<uint8_t *>(fn_retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM));
+    size_t ram_sz = fn_retro_get_memory_size(RETRO_MEMORY_SYSTEM_RAM);
+    if (!ram || ram_sz < 0x100000) return;
+
+    if (c_hp) {
+        write_ram_u16(ram, ram_sz, 0x0B3768, 0x0090);
+    }
+    if (c_stand) {
+        write_ram_u16(ram, ram_sz, 0x0B387C, 0x0090);
+    }
+    if (c_super) {
+        write_ram_u16(ram, ram_sz, 0x0B392C, 0x0300);
+    }
+    if (c_time) {
+        write_ram_u16(ram, ram_sz, 0x0B36B0, 0x0063);
+    }
+    if (c_unlock) {
+        write_ram_u16(ram, ram_sz, 0x0B2E30, 0xFFFF);
+        write_ram_u16(ram, ram_sz, 0x0B2E32, 0xFFFF);
+    }
+}
 
 static void sl_buffer_callback(SLAndroidSimpleBufferQueueItf bq, void * /*ctx*/) {
     int16_t *out = g_audio_buffers[g_audio_buf_idx];
@@ -518,6 +614,7 @@ Java_com_jojo_psx_NativeCore_nativeInitCore(JNIEnv *env, jobject /*thiz*/, jstri
     if (sys_c) env->ReleaseStringUTFChars(systemDir, sys_c);
     if (sav_c) env->ReleaseStringUTFChars(saveDir, sav_c);
 
+    g_memcard_path = g_save_dir + "/psx_memcard_slot1.srm";
     write_embedded_bios_if_needed(g_system_dir);
 
     if (g_core_initialized && g_core_handle != nullptr) {
@@ -551,6 +648,8 @@ Java_com_jojo_psx_NativeCore_nativeInitCore(JNIEnv *env, jobject /*thiz*/, jstri
     fn_retro_load_game = reinterpret_cast<bool (*)(const struct retro_game_info *)>(dlsym(g_core_handle, "retro_load_game"));
     fn_retro_unload_game = reinterpret_cast<void (*)(void)>(dlsym(g_core_handle, "retro_unload_game"));
     fn_retro_get_system_av_info = reinterpret_cast<void (*)(struct retro_system_av_info *)>(dlsym(g_core_handle, "retro_get_system_av_info"));
+    fn_retro_get_memory_data = reinterpret_cast<void *(*)(unsigned)>(dlsym(g_core_handle, "retro_get_memory_data"));
+    fn_retro_get_memory_size = reinterpret_cast<size_t (*)(unsigned)>(dlsym(g_core_handle, "retro_get_memory_size"));
 
     if (!fn_retro_init || !fn_retro_set_environment || !fn_retro_load_game || !fn_retro_run || !fn_retro_set_input_state) {
         g_last_error = "Simbol wajib libretro tidak ditemukan pada libpcsx_rearmed.so";
@@ -585,8 +684,11 @@ Java_com_jojo_psx_NativeCore_nativeLoadGame(JNIEnv *env, jobject /*thiz*/, jstri
         return JNI_FALSE;
     }
 
-    if (g_game_loaded && fn_retro_unload_game) {
-        fn_retro_unload_game();
+    if (g_game_loaded) {
+        flush_memcard_to_disk_locked(true);
+        if (fn_retro_unload_game) {
+            fn_retro_unload_game();
+        }
         g_game_loaded = false;
     }
 
@@ -607,6 +709,8 @@ Java_com_jojo_psx_NativeCore_nativeLoadGame(JNIEnv *env, jobject /*thiz*/, jstri
         return JNI_FALSE;
     }
 
+    load_memcard_from_disk_locked();
+
     int dev = (g_cfg_analog_mode.load() != 0) ? RETRO_DEVICE_ANALOG : RETRO_DEVICE_JOYPAD;
     g_controller_device.store(dev, std::memory_order_release);
     if (fn_retro_set_controller_port_device) {
@@ -621,6 +725,7 @@ Java_com_jojo_psx_NativeCore_nativeLoadGame(JNIEnv *env, jobject /*thiz*/, jstri
     init_opensl_audio(av.timing.sample_rate > 0 ? av.timing.sample_rate : 44100.0);
 
     g_game_loaded = true;
+    g_frame_counter = 0;
     g_last_error.clear();
     return JNI_TRUE;
 }
@@ -629,7 +734,13 @@ JNIEXPORT void JNICALL
 Java_com_jojo_psx_NativeCore_nativeRunFrame(JNIEnv * /*env*/, jobject /*thiz*/) {
     std::lock_guard<std::mutex> lock(g_core_mutex);
     if (g_game_loaded && fn_retro_run) {
+        apply_active_cheats_locked();
         fn_retro_run();
+        apply_active_cheats_locked();
+        g_frame_counter++;
+        if ((g_frame_counter % 180u) == 0u) {
+            flush_memcard_to_disk_locked(false);
+        }
     }
 }
 
@@ -667,7 +778,7 @@ Java_com_jojo_psx_NativeCore_nativeRenderGl(JNIEnv * /*env*/, jobject /*thiz*/, 
     }
 
     glViewport(0, 0, viewWidth, viewHeight);
-    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClearColor(0.03f, 0.04f, 0.07f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
 
     float target_aspect = 4.0f / 3.0f;
@@ -728,8 +839,11 @@ Java_com_jojo_psx_NativeCore_nativeSetControllerMode(JNIEnv * /*env*/, jobject /
 JNIEXPORT void JNICALL
 Java_com_jojo_psx_NativeCore_nativeResetGame(JNIEnv * /*env*/, jobject /*thiz*/) {
     std::lock_guard<std::mutex> lock(g_core_mutex);
-    if (g_game_loaded && fn_retro_reset) {
-        fn_retro_reset();
+    if (g_game_loaded) {
+        flush_memcard_to_disk_locked(true);
+        if (fn_retro_reset) {
+            fn_retro_reset();
+        }
     }
 }
 
@@ -784,6 +898,25 @@ Java_com_jojo_psx_NativeCore_nativeApplyConfig(
     }
 }
 
+JNIEXPORT void JNICALL
+Java_com_jojo_psx_NativeCore_nativeSetCheats(
+    JNIEnv * /*env*/, jobject /*thiz*/,
+    jboolean infHp, jboolean infStand, jboolean maxSuper,
+    jboolean infTime, jboolean unlockAll
+) {
+    g_cheat_inf_hp.store(infHp == JNI_TRUE, std::memory_order_relaxed);
+    g_cheat_inf_stand.store(infStand == JNI_TRUE, std::memory_order_relaxed);
+    g_cheat_max_super.store(maxSuper == JNI_TRUE, std::memory_order_relaxed);
+    g_cheat_inf_time.store(infTime == JNI_TRUE, std::memory_order_relaxed);
+    g_cheat_unlock_all.store(unlockAll == JNI_TRUE, std::memory_order_relaxed);
+}
+
+JNIEXPORT void JNICALL
+Java_com_jojo_psx_NativeCore_nativeFlushMemoryCard(JNIEnv * /*env*/, jobject /*thiz*/) {
+    std::lock_guard<std::mutex> lock(g_core_mutex);
+    flush_memcard_to_disk_locked(true);
+}
+
 JNIEXPORT jstring JNICALL
 Java_com_jojo_psx_NativeCore_nativeGetLastError(JNIEnv *env, jobject /*thiz*/) {
     std::lock_guard<std::mutex> lock(g_core_mutex);
@@ -793,8 +926,11 @@ Java_com_jojo_psx_NativeCore_nativeGetLastError(JNIEnv *env, jobject /*thiz*/) {
 JNIEXPORT void JNICALL
 Java_com_jojo_psx_NativeCore_nativeDestroyCore(JNIEnv * /*env*/, jobject /*thiz*/) {
     std::lock_guard<std::mutex> lock(g_core_mutex);
-    if (g_game_loaded && fn_retro_unload_game) {
-        fn_retro_unload_game();
+    if (g_game_loaded) {
+        flush_memcard_to_disk_locked(true);
+        if (fn_retro_unload_game) {
+            fn_retro_unload_game();
+        }
         g_game_loaded = false;
     }
     if (g_core_initialized && fn_retro_deinit) {
