@@ -234,13 +234,6 @@ class GameActivity : AppCompatActivity() {
 
                 val copied = NativeCore.nativeCopyVideoFrame(pixelBuf)
                 if (copied >= needed) {
-                    // Convert native ABGR pixels to Android Bitmap ARGB_8888
-                    for (i in 0 until needed) {
-                        val c = pixelBuf[i]
-                        pixelBuf[i] = (c and -0x100ff01) or
-                            ((c and 0x00FF0000) ushr 16) or
-                            ((c and 0x000000FF) shl 16)
-                    }
                     gameSurfaceView.submitFrame(pixelBuf, w, h)
                 }
 
