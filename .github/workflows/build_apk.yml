@@ -138,4 +138,3 @@ jobs:
           name: JoJo-PS1-ARM64-Full-APK
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
-          
