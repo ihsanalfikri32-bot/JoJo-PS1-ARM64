@@ -1,6 +1,7 @@
 #include <jni.h>
 #include <android/log.h>
 #include <dlfcn.h>
+#include <dirent.h>
 #include <sys/stat.h>
 #include <cstdio>
 #include <cstdlib>
@@ -191,7 +192,6 @@ static void ensure_valid_memcard_file(const std::string &filepath) {
         std::fwrite(card.data(), 1, card.size(), f);
         std::fflush(f);
         std::fclose(f);
-        LOGI("Initialized formatted PS1 Memory Card: %s", filepath.c_str());
     }
 }
 
@@ -228,7 +228,6 @@ static void load_sram_into_core() {
         std::fclose(f);
     }
 
-    // Guarantee live SRAM in core has valid "MC" header
     if (size >= 131072 && (sram[0] != 'M' || sram[1] != 'C')) {
         format_blank_ps1_memcard(sram);
         save_sram_from_core();
@@ -247,11 +246,10 @@ static uint8_t *get_ps1_main_ram(size_t *out_size) {
             return ram;
         }
     }
-    // Fallback: resolve psxM symbol directly from PCSX-ReARMed
     if (g_core_handle) {
         auto **psxm_sym = reinterpret_cast<uint8_t **>(dlsym(g_core_handle, "psxM"));
         if (psxm_sym && *psxm_sym) {
-            if (out_size) *out_size = 0x200000; // 2 MB PS1 RAM
+            if (out_size) *out_size = 0x200000;
             return *psxm_sym;
         }
     }
@@ -296,16 +294,15 @@ static void apply_jojo_usa_cheats() {
     // 3. Max Super Combo Gauge Player 1 (SLUS-01060: 800C5262 & 800C5264)
     if (g_cheat_max_super) {
         write_ram8(ram, ram_size, 0x0C5262, 0x64);
-        write_ram8(ram, ram_size, 0x0C5264, 0x0A); // 10 Levels Max
+        write_ram8(ram, ram_size, 0x0C5264, 0x0A);
     }
 
     // 4. Infinite Round Timer (SLUS-01060: 800C4A50)
     if (g_cheat_inf_time) {
-        write_ram8(ram, ram_size, 0x0C4A50, 0x63); // 99 seconds
+        write_ram8(ram, ram_size, 0x0C4A50, 0x63);
     }
 
     // 5. Unlock All Secret Characters, Modes & Gallery (SLUS-01060: 800BF854..800BF866)
-    // Unlocks Shadow Dio, Rubber Soul, Hol Horse & Boingo, Kahn, Young Joseph, Death 13, Gallery
     if (g_cheat_unlock_all) {
         for (uint32_t addr = 0x0BF854; addr <= 0x0BF866; addr += 2) {
             write_ram16(ram, ram_size, addr, 0xFFFF);
@@ -455,6 +452,82 @@ static int16_t core_input_state_cb(unsigned port, unsigned device, unsigned inde
 }
 
 // ============================================================================
+// Auto-Discovery for Static or Shared Libretro PS1 Core
+// ============================================================================
+static void *find_libretro_core_handle(std::string &out_diag) {
+    // 1. Check if core is statically linked directly inside libnative-lib.so
+    if (dlsym(RTLD_DEFAULT, "retro_init") != nullptr &&
+        dlsym(RTLD_DEFAULT, "retro_run") != nullptr) {
+        LOGI("Found libretro symbols statically linked in RTLD_DEFAULT");
+        return RTLD_DEFAULT;
+    }
+
+    // 2. Try common PS1 libretro shared library names
+    const char *candidates[] = {
+        "libpcsx_rearmed_libretro_android.so",
+        "libpcsx_rearmed_libretro.so",
+        "libswanstation_libretro_android.so",
+        "libswanstation_libretro.so",
+        "libmednafen_psx_hw_libretro_android.so",
+        "libmednafen_psx_libretro_android.so",
+        "libduckstation_libretro_android.so",
+        "libretro.so",
+        "libretro_psx.so"
+    };
+
+    for (const char *lib_name : candidates) {
+        void *h = dlopen(lib_name, RTLD_LAZY);
+        if (h) {
+            if (dlsym(h, "retro_init") != nullptr) {
+                LOGI("Loaded libretro core by name: %s", lib_name);
+                return h;
+            }
+            dlclose(h);
+        }
+    }
+
+    // 3. Scan the directory containing libnative-lib.so for any .so with retro_init
+    Dl_info dl_info{};
+    std::string found_files;
+    if (dladdr(reinterpret_cast<void *>(&find_libretro_core_handle), &dl_info) && dl_info.dli_fname) {
+        std::string self_path(dl_info.dli_fname);
+        size_t slash = self_path.find_last_of('/');
+        if (slash != std::string::npos) {
+            std::string lib_dir = self_path.substr(0, slash);
+            DIR *dir = opendir(lib_dir.c_str());
+            if (dir) {
+                struct dirent *ent = nullptr;
+                while ((ent = readdir(dir)) != nullptr) {
+                    std::string fname(ent->d_name);
+                    if (fname.size() < 4 || fname.substr(fname.size() - 3) != ".so") continue;
+                    if (!found_files.empty()) found_files += ", ";
+                    found_files += fname;
+
+                    if (fname == "libnative-lib.so" || fname == "libc++_shared.so") continue;
+
+                    std::string full_path = lib_dir + "/" + fname;
+                    void *h = dlopen(full_path.c_str(), RTLD_LAZY);
+                    if (h) {
+                        if (dlsym(h, "retro_init") != nullptr) {
+                            LOGI("Loaded libretro core via dir scan: %s", full_path.c_str());
+                            closedir(dir);
+                            return h;
+                        }
+                        dlclose(h);
+                    }
+                }
+                closedir(dir);
+            }
+        }
+    }
+
+    out_diag = found_files.empty()
+        ? "Core PS1 (.so) tidak ditemukan di APK"
+        : ("Core PS1 tidak ditemukan. File .so terpasang: " + found_files);
+    return nullptr;
+}
+
+// ============================================================================
 // Shared Native Implementations
 // ============================================================================
 static jboolean impl_init_core(JNIEnv *env, jstring sysDir, jstring saveDir) {
@@ -475,24 +548,11 @@ static jboolean impl_init_core(JNIEnv *env, jstring sysDir, jstring saveDir) {
         return JNI_TRUE;
     }
 
-    const char *candidates[] = {
-        "libpcsx_rearmed_libretro_android.so",
-        "libpcsx_rearmed_libretro.so",
-        "libretro_psx.so"
-    };
-
-    for (const char *lib_name : candidates) {
-        g_core_handle = dlopen(lib_name, RTLD_LAZY);
-        if (g_core_handle) {
-            LOGI("Loaded libretro core: %s", lib_name);
-            break;
-        }
-    }
-
+    std::string diag;
+    g_core_handle = find_libretro_core_handle(diag);
     if (!g_core_handle) {
-        const char *err = dlerror();
-        g_last_error = err ? err : "Core PS1 (.so) tidak ditemukan";
-        LOGE("dlopen failed: %s", g_last_error.c_str());
+        g_last_error = diag;
+        LOGE("Core discovery failed: %s", g_last_error.c_str());
         return JNI_FALSE;
     }
 
@@ -549,6 +609,7 @@ static jboolean impl_load_game(JNIEnv *env, jstring romPath) {
 
     std::string stem = get_rom_stem(g_current_rom_path);
     ensure_valid_memcard_file(g_save_dir + "/" + stem + ".srm");
+    ensure_valid_memcard_file(g_save_dir + "/" + stem + "_1.mcd");
 
     struct retro_game_info info{};
     info.path = g_current_rom_path.c_str();
