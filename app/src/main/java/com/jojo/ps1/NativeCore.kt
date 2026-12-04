@@ -63,6 +63,18 @@ object NativeCore {
     )
 
     @JvmStatic
+    external fun nativeSetCheats(
+        infHp: Boolean,
+        infStand: Boolean,
+        maxSuper: Boolean,
+        infTime: Boolean,
+        unlockAll: Boolean
+    )
+
+    @JvmStatic
+    external fun nativeFlushMemoryCard()
+
+    @JvmStatic
     external fun nativeGetLastError(): String
 
     @JvmStatic
