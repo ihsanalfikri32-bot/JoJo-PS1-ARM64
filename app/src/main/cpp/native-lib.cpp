@@ -23,28 +23,27 @@
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 
-// Konstanta standar Libretro API
 enum {
     RETRO_DEVICE_NONE = 0,
     RETRO_DEVICE_JOYPAD = 1,
     RETRO_DEVICE_ANALOG = 5,
 
-    RETRO_DEVICE_ID_JOYPAD_B = 0,       // PS1 Cross (X)
-    RETRO_DEVICE_ID_JOYPAD_Y = 1,       // PS1 Square
-    RETRO_DEVICE_ID_JOYPAD_SELECT = 2,  // PS1 Select
-    RETRO_DEVICE_ID_JOYPAD_START = 3,   // PS1 Start
-    RETRO_DEVICE_ID_JOYPAD_UP = 4,      // D-Pad Up
-    RETRO_DEVICE_ID_JOYPAD_DOWN = 5,    // D-Pad Down
-    RETRO_DEVICE_ID_JOYPAD_LEFT = 6,    // D-Pad Left
-    RETRO_DEVICE_ID_JOYPAD_RIGHT = 7,   // D-Pad Right
-    RETRO_DEVICE_ID_JOYPAD_A = 8,       // PS1 Circle (O)
-    RETRO_DEVICE_ID_JOYPAD_X = 9,       // PS1 Triangle
-    RETRO_DEVICE_ID_JOYPAD_L = 10,      // PS1 L1
-    RETRO_DEVICE_ID_JOYPAD_R = 11,      // PS1 R1
-    RETRO_DEVICE_ID_JOYPAD_L2 = 12,     // PS1 L2
-    RETRO_DEVICE_ID_JOYPAD_R2 = 13,     // PS1 R2
-    RETRO_DEVICE_ID_JOYPAD_L3 = 14,     // PS1 L3
-    RETRO_DEVICE_ID_JOYPAD_R3 = 15,     // PS1 R3
+    RETRO_DEVICE_ID_JOYPAD_B = 0,
+    RETRO_DEVICE_ID_JOYPAD_Y = 1,
+    RETRO_DEVICE_ID_JOYPAD_SELECT = 2,
+    RETRO_DEVICE_ID_JOYPAD_START = 3,
+    RETRO_DEVICE_ID_JOYPAD_UP = 4,
+    RETRO_DEVICE_ID_JOYPAD_DOWN = 5,
+    RETRO_DEVICE_ID_JOYPAD_LEFT = 6,
+    RETRO_DEVICE_ID_JOYPAD_RIGHT = 7,
+    RETRO_DEVICE_ID_JOYPAD_A = 8,
+    RETRO_DEVICE_ID_JOYPAD_X = 9,
+    RETRO_DEVICE_ID_JOYPAD_L = 10,
+    RETRO_DEVICE_ID_JOYPAD_R = 11,
+    RETRO_DEVICE_ID_JOYPAD_L2 = 12,
+    RETRO_DEVICE_ID_JOYPAD_R2 = 13,
+    RETRO_DEVICE_ID_JOYPAD_L3 = 14,
+    RETRO_DEVICE_ID_JOYPAD_R3 = 15,
     RETRO_DEVICE_ID_JOYPAD_MASK = 256,
 
     RETRO_DEVICE_INDEX_ANALOG_LEFT = 0,
@@ -56,49 +55,25 @@ enum {
     RETRO_PIXEL_FORMAT_XRGB8888 = 1,
     RETRO_PIXEL_FORMAT_RGB565 = 2,
 
-    RETRO_ENVIRONMENT_SET_ROTATION = 1,
-    RETRO_ENVIRONMENT_GET_OVERSCAN = 2,
     RETRO_ENVIRONMENT_GET_CAN_DUPE = 3,
-    RETRO_ENVIRONMENT_SET_MESSAGE = 6,
-    RETRO_ENVIRONMENT_SHUTDOWN = 7,
     RETRO_ENVIRONMENT_SET_PERFORMANCE_LEVEL = 8,
     RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY = 9,
     RETRO_ENVIRONMENT_SET_PIXEL_FORMAT = 10,
     RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS = 11,
-    RETRO_ENVIRONMENT_SET_KEYBOARD_CALLBACK = 12,
     RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE = 13,
-    RETRO_ENVIRONMENT_SET_HW_RENDER = 14,
     RETRO_ENVIRONMENT_GET_VARIABLE = 15,
     RETRO_ENVIRONMENT_SET_VARIABLES = 16,
     RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE = 17,
-    RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME = 18,
-    RETRO_ENVIRONMENT_GET_LIBRETRO_PATH = 19,
-    RETRO_ENVIRONMENT_SET_FRAME_TIME_CALLBACK = 21,
-    RETRO_ENVIRONMENT_SET_AUDIO_CALLBACK = 22,
-    RETRO_ENVIRONMENT_GET_Rumble_INTERFACE = 23,
     RETRO_ENVIRONMENT_GET_INPUT_DEVICE_CAPABILITIES = 24,
-    RETRO_ENVIRONMENT_GET_LOG_INTERFACE = 27,
-    RETRO_ENVIRONMENT_GET_PERF_INTERFACE = 28,
-    RETRO_ENVIRONMENT_GET_LOCATION_INTERFACE = 29,
-    RETRO_ENVIRONMENT_GET_CORE_ASSETS_DIRECTORY = 30,
     RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY = 31,
     RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO = 32,
-    RETRO_ENVIRONMENT_SET_PROC_ADDRESS_CALLBACK = 33,
-    RETRO_ENVIRONMENT_SET_SUBSYSTEM_INFO = 34,
     RETRO_ENVIRONMENT_SET_CONTROLLER_INFO = 35,
     RETRO_ENVIRONMENT_SET_MEMORY_MAPS = 36,
     RETRO_ENVIRONMENT_SET_GEOMETRY = 37,
-    RETRO_ENVIRONMENT_GET_USERNAME = 38,
-    RETRO_ENVIRONMENT_GET_LANGUAGE = 39,
-    RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS = 42,
-    RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE = 47,
     RETRO_ENVIRONMENT_GET_INPUT_BITMASKS = 51,
-    RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION = 52,
     RETRO_ENVIRONMENT_SET_CORE_OPTIONS = 53,
     RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL = 54,
     RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY = 55,
-    RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER = 56,
-    RETRO_ENVIRONMENT_GET_DISK_CONTROL_INTERFACE_VERSION = 57,
     RETRO_ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE = 58
 };
 
@@ -139,7 +114,6 @@ typedef size_t (*retro_audio_sample_batch_t)(const int16_t *data, size_t frames)
 typedef void (*retro_input_poll_t)(void);
 typedef int16_t (*retro_input_state_t)(unsigned port, unsigned device, unsigned index, unsigned id);
 
-// Pointer fungsi core libretro
 static void *g_core_handle = nullptr;
 static void (*fn_retro_init)(void) = nullptr;
 static void (*fn_retro_deinit)(void) = nullptr;
@@ -160,7 +134,6 @@ static bool (*fn_retro_load_game)(const struct retro_game_info *game) = nullptr;
 static void (*fn_retro_unload_game)(void) = nullptr;
 static void (*fn_retro_get_system_av_info)(struct retro_system_av_info *info) = nullptr;
 
-// State global aman lintas thread (UI Thread <-> GL Render Thread)
 static std::mutex g_core_mutex;
 static std::string g_system_dir;
 static std::string g_save_dir;
@@ -169,7 +142,6 @@ static bool g_core_initialized = false;
 static bool g_game_loaded = false;
 static int g_pixel_format = RETRO_PIXEL_FORMAT_RGB565;
 
-// State input atomik (dibaca langsung oleh input_state_cb di dalam retro_run)
 static std::atomic<uint32_t> g_joypad_mask{0};
 static std::atomic<int16_t> g_analog_lx{0};
 static std::atomic<int16_t> g_analog_ly{0};
@@ -177,7 +149,6 @@ static std::atomic<int16_t> g_analog_rx{0};
 static std::atomic<int16_t> g_analog_ry{0};
 static std::atomic<int> g_controller_device{RETRO_DEVICE_JOYPAD};
 
-// Konfigurasi runtime
 static std::atomic<int> g_cfg_bilinear{1};
 static std::atomic<int> g_cfg_frameskip{0};
 static std::atomic<int> g_cfg_sound_enabled{1};
@@ -186,7 +157,6 @@ static std::atomic<int> g_cfg_enhanced_res{0};
 static std::atomic<int> g_cfg_analog_mode{0};
 static std::atomic<bool> g_vars_dirty{false};
 
-// Video framebuffer & OpenGL ES 2.0
 static std::mutex g_video_mutex;
 static std::vector<uint16_t> g_frame_rgb565;
 static unsigned g_frame_width = 320;
@@ -199,7 +169,6 @@ static GLint g_pos_loc = -1;
 static GLint g_uv_loc = -1;
 static GLint g_tex_loc = -1;
 
-// OpenSL ES Audio
 static SLObjectItf g_sl_engine_obj = nullptr;
 static SLEngineItf g_sl_engine = nullptr;
 static SLObjectItf g_sl_mix_obj = nullptr;
@@ -294,7 +263,6 @@ static void write_embedded_bios_if_needed(const std::string &sys_dir) {
 #endif
 }
 
-// Callback Libretro Environment
 static bool core_environment_cb(unsigned cmd, void *data) {
     switch (cmd) {
         case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY: {
@@ -323,10 +291,8 @@ static bool core_environment_cb(unsigned cmd, void *data) {
             }
             return false;
         }
-        case RETRO_ENVIRONMENT_GET_INPUT_BITMASKS: {
-            // Mengizinkan PCSX-ReARMed membaca seluruh 16 tombol joypad dalam sekali panggil
+        case RETRO_ENVIRONMENT_GET_INPUT_BITMASKS:
             return true;
-        }
         case RETRO_ENVIRONMENT_GET_INPUT_DEVICE_CAPABILITIES: {
             if (data) {
                 *static_cast<uint64_t *>(data) = (1ULL << RETRO_DEVICE_JOYPAD) | (1ULL << RETRO_DEVICE_ANALOG);
@@ -457,12 +423,9 @@ static size_t core_audio_sample_batch_cb(const int16_t *data, size_t frames) {
     return frames;
 }
 
-static void core_input_poll_cb(void) {
-    // State input sudah diperbarui secara atomik melalui JNI nativeSetInputState
-}
+static void core_input_poll_cb(void) {}
 
 static int16_t core_input_state_cb(unsigned port, unsigned device, unsigned index, unsigned id) {
-    // Hanya Port 0 (Player 1) yang aktif
     if (port != 0) return 0;
 
     if (device == RETRO_DEVICE_JOYPAD) {
@@ -609,7 +572,6 @@ Java_com_jojo_psx_NativeCore_nativeInitCore(JNIEnv *env, jobject /*thiz*/, jstri
 
     g_core_initialized = true;
     g_last_error.clear();
-    LOGI("PCSX-ReARMed core berhasil diinisialisasi.");
     return JNI_TRUE;
 }
 
@@ -617,7 +579,9 @@ JNIEXPORT jboolean JNICALL
 Java_com_jojo_psx_NativeCore_nativeLoadGame(JNIEnv *env, jobject /*thiz*/, jstring romPath) {
     std::lock_guard<std::mutex> lock(g_core_mutex);
     if (!g_core_initialized || !fn_retro_load_game) {
-        g_last_error = "Core belum siap saat memuat ROM.";
+        if (g_last_error.empty()) {
+            g_last_error = "Core PS1 belum siap saat memuat ROM.";
+        }
         return JNI_FALSE;
     }
 
@@ -638,13 +602,11 @@ Java_com_jojo_psx_NativeCore_nativeLoadGame(JNIEnv *env, jobject /*thiz*/, jstri
 
     bool ok = fn_retro_load_game(&info);
     if (!ok) {
-        g_last_error = "retro_load_game mengembalikan false untuk: " + path_str;
+        g_last_error = "retro_load_game gagal untuk file: " + path_str;
         LOGE("%s", g_last_error.c_str());
         return JNI_FALSE;
     }
 
-    // WAJIB: Daftarkan Port 0 sebagai PS1 Joypad setelah ROM selesai dimuat
-    // karena retro_load_game mereset konfigurasi port controller internal PCSX-ReARMed.
     int dev = (g_cfg_analog_mode.load() != 0) ? RETRO_DEVICE_ANALOG : RETRO_DEVICE_JOYPAD;
     g_controller_device.store(dev, std::memory_order_release);
     if (fn_retro_set_controller_port_device) {
@@ -660,7 +622,6 @@ Java_com_jojo_psx_NativeCore_nativeLoadGame(JNIEnv *env, jobject /*thiz*/, jstri
 
     g_game_loaded = true;
     g_last_error.clear();
-    LOGI("ROM berhasil dimuat dengan Port 0 = %d", dev);
     return JNI_TRUE;
 }
 
@@ -676,7 +637,6 @@ JNIEXPORT void JNICALL
 Java_com_jojo_psx_NativeCore_nativeRenderGl(JNIEnv * /*env*/, jobject /*thiz*/, jint viewWidth, jint viewHeight) {
     if (viewWidth <= 0 || viewHeight <= 0) return;
 
-    // Reset konteks GL jika baru dibuat ulang oleh GLSurfaceView
     if (g_gl_program != 0 && !glIsProgram(g_gl_program)) {
         g_gl_program = 0;
         g_gl_texture = 0;
@@ -710,7 +670,6 @@ Java_com_jojo_psx_NativeCore_nativeRenderGl(JNIEnv * /*env*/, jobject /*thiz*/, 
     glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
 
-    // Pertahankan rasio aspek PS1 4:3 di tengah layar
     float target_aspect = 4.0f / 3.0f;
     float screen_aspect = static_cast<float>(viewWidth) / static_cast<float>(viewHeight);
     float sx = 1.0f;
@@ -848,4 +807,4 @@ Java_com_jojo_psx_NativeCore_nativeDestroyCore(JNIEnv * /*env*/, jobject /*thiz*
     }
 }
 
-} // extern "C"
+}
