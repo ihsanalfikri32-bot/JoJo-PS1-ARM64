@@ -224,6 +224,7 @@ class GameActivity : AppCompatActivity() {
                 val frameStart = SystemClock.elapsedRealtime()
 
                 NativeCore.nativeRunFrame()
+                overlayView.syncPortStateFromNative(NativeCore.nativeIsP2ManualActive())
 
                 val w = NativeCore.nativeGetVideoWidth().coerceIn(64, 2048)
                 val h = NativeCore.nativeGetVideoHeight().coerceIn(64, 2048)
