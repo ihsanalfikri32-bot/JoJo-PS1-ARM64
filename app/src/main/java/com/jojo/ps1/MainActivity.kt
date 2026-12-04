@@ -1,6 +1,9 @@
 package com.jojo.psx
 
+import android.Manifest
+import android.app.AlertDialog
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorFilter
@@ -11,7 +14,9 @@ import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.provider.OpenableColumns
 import android.util.TypedValue
 import android.view.Gravity
@@ -23,16 +28,21 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import java.io.File
 import java.io.FileOutputStream
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var statusText: TextView
+    private lateinit var saveFolderInfoText: TextView
     private lateinit var playButton: Button
+    private lateinit var grantStorageButton: Button
+
     private var importedRomFile: File? = null
     private var coreReady: Boolean = false
     private var initErrorDetail: String = ""
+    private var promptedStorageOnce = false
 
     private val pickRomLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -40,6 +50,14 @@ class MainActivity : AppCompatActivity() {
         if (uri != null) {
             importRomFromUri(uri)
         }
+    }
+
+    private val legacyStoragePermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        val dir = resolveAndCreateJojoSaveFolder()
+        runCatching { NativeCore.nativeUpdateSaveDir(dir.absolutePath) }
+        updateLauncherUi()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -111,10 +129,31 @@ class MainActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
                 topMargin = dp(10)
-                bottomMargin = dp(20)
+                bottomMargin = dp(16)
             }
         }
         glassCard.addView(statusText)
+
+        grantStorageButton = Button(this).apply {
+            text = "IZINKAN FOLDER SAVE (Game JoJo)"
+            typeface = Typeface.MONOSPACE
+            paint.isFakeBoldText = true
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            background = create3dPixelButtonDrawable(Color.parseColor("#D97706"), Color.parseColor("#78350F"))
+            setPadding(dp(16), dp(13), dp(16), dp(13))
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(12)
+            }
+            setOnClickListener {
+                requestInternalStoragePermission()
+            }
+        }
+        glassCard.addView(grantStorageButton)
 
         playButton = Button(this).apply {
             text = "▶  MAIN SEKARANG"
@@ -158,7 +197,7 @@ class MainActivity : AppCompatActivity() {
         glassCard.addView(importButton)
 
         val settingsButton = Button(this).apply {
-            text = "⚙  PENGATURAN"
+            text = "⚙  PENGATURAN & CHEAT"
             typeface = Typeface.MONOSPACE
             paint.isFakeBoldText = true
             setTextColor(Color.parseColor("#F1F5F9"))
@@ -175,33 +214,114 @@ class MainActivity : AppCompatActivity() {
         }
         glassCard.addView(settingsButton)
 
-        val footerNote = TextView(this).apply {
-            text = "Save Story otomatis tersimpan di aplikasi"
+        saveFolderInfoText = TextView(this).apply {
+            text = "Folder Save: /storage/emulated/0/Game JoJo"
             setTextColor(Color.parseColor("#94A3B8"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             gravity = Gravity.CENTER
             setPadding(0, dp(16), 0, 0)
         }
-        glassCard.addView(footerNote)
+        glassCard.addView(saveFolderInfoText)
 
         outer.addView(glassCard)
         scroll.addView(outer)
         setContentView(scroll)
 
         initializeCoreAndRestoreRom()
+        promptStoragePermissionIfNeeded()
     }
 
     override fun onResume() {
         super.onResume()
+        val saveDir = resolveAndCreateJojoSaveFolder()
+        runCatching { NativeCore.nativeUpdateSaveDir(saveDir.absolutePath) }
+
         val cfg = EmulatorPrefs.load(this)
         EmulatorPrefs.syncToNative(cfg)
         restorePreviouslyImportedRom()
         updateLauncherUi()
     }
 
+    private fun hasInternalStorageAccess(): Boolean {
+        return if (Build.VERSION.SDK_INT >= 30) {
+            runCatching {
+                val method = Environment::class.java.getMethod("isExternalStorageManager")
+                (method.invoke(null) as? Boolean) ?: false
+            }.getOrDefault(false)
+        } else {
+            ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE
+            ) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    private fun promptStoragePermissionIfNeeded() {
+        if (hasInternalStorageAccess() || promptedStorageOnce) return
+        promptedStorageOnce = true
+
+        AlertDialog.Builder(this)
+            .setTitle("Izin Penyimpanan Internal")
+            .setMessage(
+                "Izinkan akses penyimpanan internal agar aplikasi dapat membuat folder \"Game JoJo\" " +
+                    "secara otomatis untuk menyimpan progres Save Data Story Mode Anda secara permanen."
+            )
+            .setPositiveButton("IZINKAN") { _, _ ->
+                requestInternalStoragePermission()
+            }
+            .setNegativeButton("NANTI", null)
+            .show()
+    }
+
+    private fun requestInternalStoragePermission() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            val opened = runCatching {
+                val intent = Intent("android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION").apply {
+                    data = Uri.parse("package:$packageName")
+                }
+                startActivity(intent)
+                true
+            }.getOrDefault(false)
+
+            if (!opened) {
+                runCatching {
+                    startActivity(Intent("android.settings.MANAGE_ALL_FILES_ACCESS_PERMISSION"))
+                }
+            }
+        } else {
+            legacyStoragePermLauncher.launch(
+                arrayOf(
+                    Manifest.permission.READ_EXTERNAL_STORAGE,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE
+                )
+            )
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun resolveAndCreateJojoSaveFolder(): File {
+        if (hasInternalStorageAccess()) {
+            val externalRoot = Environment.getExternalStorageDirectory()
+            val jojoFolder = File(externalRoot, "Game JoJo")
+            if (jojoFolder.exists() || jojoFolder.mkdirs()) {
+                val infoFile = File(jojoFolder, "INFO_SAVE_JOJO.txt")
+                if (!infoFile.exists()) {
+                    runCatching {
+                        infoFile.writeText(
+                            "Folder resmi penyimpanan Save Data JoJo's Bizarre Adventure PS1.\n" +
+                                "Jangan hapus file card1.mcd dan *.srm agar progres Story Mode tetap tersimpan.\n"
+                        )
+                    }
+                }
+                return jojoFolder
+            }
+        }
+        return File(filesDir, "Game JoJo").apply { mkdirs() }
+    }
+
     private fun initializeCoreAndRestoreRom() {
         val sysDir = File(filesDir, "system").apply { mkdirs() }
-        val saveDir = File(filesDir, "memcards").apply { mkdirs() }
+        val saveDir = resolveAndCreateJojoSaveFolder()
 
         initErrorDetail = ""
         coreReady = try {
@@ -240,6 +360,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateLauncherUi() {
+        val hasStorage = hasInternalStorageAccess()
+        grantStorageButton.visibility = if (hasStorage) View.GONE else View.VISIBLE
+
+        val saveFolder = resolveAndCreateJojoSaveFolder()
+        saveFolderInfoText.text = if (hasStorage) {
+            "Folder Save Aktif:\n${saveFolder.absolutePath}"
+        } else {
+            "Izin penyimpanan internal belum aktif (ketuk tombol oranye di atas)"
+        }
+
         val rom = importedRomFile
         if (rom != null && rom.exists()) {
             playButton.visibility = View.VISIBLE
@@ -306,6 +436,9 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
+        val saveFolder = resolveAndCreateJojoSaveFolder()
+        runCatching { NativeCore.nativeUpdateSaveDir(saveFolder.absolutePath) }
+
         if (!coreReady) {
             initializeCoreAndRestoreRom()
         }
@@ -327,6 +460,9 @@ class MainActivity : AppCompatActivity() {
             statusText.text = "Gagal membuka game:\n$detail"
             return
         }
+
+        val cfg = EmulatorPrefs.load(this)
+        EmulatorPrefs.syncToNative(cfg)
 
         startActivity(Intent(this, GameActivity::class.java))
     }
