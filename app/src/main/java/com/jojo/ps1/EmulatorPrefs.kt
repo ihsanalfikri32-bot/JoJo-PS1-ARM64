@@ -9,6 +9,7 @@ data class EmulatorConfig(
     val dithering: Boolean = true,
     val enhancedResolution: Boolean = false,
     val analogMode: Boolean = false,
+    val vsCpuBot: Boolean = true,
     val hudOpacity: Int = 78,
     val cheatInfHp: Boolean = false,
     val cheatInfStand: Boolean = false,
@@ -30,6 +31,7 @@ object EmulatorPrefs {
             dithering = p.getBoolean("dithering", true),
             enhancedResolution = p.getBoolean("enhanced_res", false),
             analogMode = p.getBoolean("analog_mode", false),
+            vsCpuBot = p.getBoolean("vs_cpu_bot", true),
             hudOpacity = p.getInt("hud_opacity", 78).coerceIn(20, 100),
             cheatInfHp = p.getBoolean("cheat_inf_hp", false),
             cheatInfStand = p.getBoolean("cheat_inf_stand", false),
@@ -48,6 +50,7 @@ object EmulatorPrefs {
             .putBoolean("dithering", cfg.dithering)
             .putBoolean("enhanced_res", cfg.enhancedResolution)
             .putBoolean("analog_mode", cfg.analogMode)
+            .putBoolean("vs_cpu_bot", cfg.vsCpuBot)
             .putInt("hud_opacity", cfg.hudOpacity.coerceIn(20, 100))
             .putBoolean("cheat_inf_hp", cfg.cheatInfHp)
             .putBoolean("cheat_inf_stand", cfg.cheatInfStand)
@@ -65,7 +68,8 @@ object EmulatorPrefs {
                 soundEnabled = if (cfg.soundEnabled) 1 else 0,
                 dithering = if (cfg.dithering) 1 else 0,
                 enhancedRes = if (cfg.enhancedResolution) 1 else 0,
-                analogMode = if (cfg.analogMode) 1 else 0
+                analogMode = if (cfg.analogMode) 1 else 0,
+                vsCpuBot = if (cfg.vsCpuBot) 1 else 0
             )
             NativeCore.nativeSetCheats(
                 infHp = cfg.cheatInfHp,
