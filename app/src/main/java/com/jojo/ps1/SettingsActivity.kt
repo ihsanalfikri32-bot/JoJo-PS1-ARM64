@@ -21,11 +21,6 @@ import java.io.File
 
 class SettingsActivity : AppCompatActivity() {
 
-    private lateinit var swInfHp: Switch
-    private lateinit var swInfStand: Switch
-    private lateinit var swMaxSuper: Switch
-    private lateinit var swInfTime: Switch
-    private lateinit var swUnlockAll: Switch
     private lateinit var swVsCpuBot: Switch
     private lateinit var swBilinear: Switch
     private lateinit var swFrameskip: Switch
@@ -33,12 +28,25 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var swDithering: Switch
     private lateinit var swEnhanced: Switch
     private lateinit var swAnalog: Switch
+    private lateinit var diffDescText: TextView
+
+    private val diffButtons = mutableListOf<Button>()
+    private var selectedDifficulty: Int = 2
     private var selectedOpacity: Int = 78
+
+    private val difficultyNames = listOf("MUDAH", "NORMAL", "SULIT", "NIGHTMARE")
+    private val difficultyDescriptions = listOf(
+        "MUDAH: AI santai, jarang bertahan, cocok untuk latihan kombo.",
+        "NORMAL: AI seimbang, memanggil Stand dan menyerang bertahap.",
+        "SULIT: AI agresif, dash cepat, kombo 3-hit, dan memakai Super Combo.",
+        "NIGHTMARE: Refleks sangat cepat, membaca serangan Anda, bertahan rapat, dan sering mengeluarkan Super / Tandem."
+    )
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val current = EmulatorPrefs.load(this)
         selectedOpacity = current.hudOpacity
+        selectedDifficulty = current.botDifficulty.coerceIn(0, 3)
 
         val scroll = ScrollView(this).apply {
             setBackgroundColor(Color.parseColor("#090D16"))
@@ -50,7 +58,7 @@ class SettingsActivity : AppCompatActivity() {
         }
 
         val header = TextView(this).apply {
-            text = "PENGATURAN & CHEAT"
+            text = "PENGATURAN & BOT AI"
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
             typeface = Typeface.MONOSPACE
@@ -130,22 +138,82 @@ class SettingsActivity : AppCompatActivity() {
             return sw
         }
 
-        // 1. Versus Mode & Kontrol
-        val hudCard = makeGlassCard("VERSUS MODE & KONTROL LAYAR")
+        // 1. Bot AI Versus Mode
+        val botCard = makeGlassCard("BOT AI VERSUS MODE")
 
         swVsCpuBot = makeSwitchRow(
-            hudCard,
-            "VS Mode Lawan CPU Otomatis",
-            "Jika main Versus Mode sendirian, Player 2 otomatis dikendalikan oleh Computer",
+            botCard,
+            "Aktifkan Bot AI di Versus Mode",
+            "Bot hanya aktif saat ronde pertarungan dimulai dan tidak mengganggu menu pemilihan mode",
             current.vsCpuBot
         )
+
+        val diffTitle = TextView(this).apply {
+            text = "Tingkat Kesulitan Bot:"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(0, dp(10), 0, dp(8))
+        }
+        botCard.addView(diffTitle)
+
+        val diffRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        diffButtons.clear()
+        for (i in difficultyNames.indices) {
+            val btn = Button(this).apply {
+                text = difficultyNames[i]
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                typeface = Typeface.MONOSPACE
+                paint.isFakeBoldText = true
+                setPadding(dp(4), dp(11), dp(4), dp(11))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (i < difficultyNames.lastIndex) rightMargin = dp(6)
+                }
+                setOnClickListener {
+                    selectedDifficulty = i
+                    refreshDifficultyButtonsUi()
+                    persistCurrentUiState()
+                }
+            }
+            diffButtons.add(btn)
+            diffRow.addView(btn)
+        }
+        botCard.addView(diffRow)
+
+        diffDescText = TextView(this).apply {
+            text = difficultyDescriptions[selectedDifficulty]
+            setTextColor(Color.parseColor("#CBD5E1"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setPadding(0, dp(10), 0, dp(4))
+        }
+        botCard.addView(diffDescText)
+
+        val vsGuideText = TextView(this).apply {
+            text = "Cara Pilih Lawan di VS Mode: Setelah memilih karakter 1P, ketuk tombol \"1P\" di bagian atas layar hingga berubah menjadi \"2P\" untuk memilih karakter lawan. Saat ronde mulai, kontrol otomatis kembali ke 1P."
+            setTextColor(Color.parseColor("#93C5FD"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setPadding(0, dp(8), 0, 0)
+        }
+        botCard.addView(vsGuideText)
+
+        refreshDifficultyButtonsUi()
+
+        // 2. Kontrol Layar
+        val hudCard = makeGlassCard("KONTROL LAYAR")
 
         val opacityLabel = TextView(this).apply {
             text = "Transparansi Tombol: ${current.hudOpacity}%"
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             typeface = Typeface.DEFAULT_BOLD
-            setPadding(0, dp(8), 0, dp(6))
+            setPadding(0, dp(4), 0, dp(6))
         }
         hudCard.addView(opacityLabel)
 
@@ -204,39 +272,6 @@ class SettingsActivity : AppCompatActivity() {
         layoutBtnRow.addView(editHudBtn)
         layoutBtnRow.addView(resetHudBtn)
         hudCard.addView(layoutBtnRow)
-
-        // 2. Menu Cheat
-        val cheatCard = makeGlassCard("MENU CHEAT (AUTO-DETECT REGION)")
-        swInfHp = makeSwitchRow(
-            cheatCard,
-            "Darah Penuh (Infinite HP)",
-            "Darah Player 1 tidak pernah berkurang",
-            current.cheatInfHp
-        )
-        swInfStand = makeSwitchRow(
-            cheatCard,
-            "Stand Gauge Penuh",
-            "Energi Stand selalu penuh saat bertarung",
-            current.cheatInfStand
-        )
-        swMaxSuper = makeSwitchRow(
-            cheatCard,
-            "Super Combo Penuh",
-            "Bisa mengeluarkan jurus Super kapan saja",
-            current.cheatMaxSuper
-        )
-        swInfTime = makeSwitchRow(
-            cheatCard,
-            "Waktu Tak Terbatas",
-            "Waktu ronde selalu di angka 99",
-            current.cheatInfTime
-        )
-        swUnlockAll = makeSwitchRow(
-            cheatCard,
-            "Buka Semua Karakter & Mode",
-            "Membuka karakter rahasia dan galeri",
-            current.cheatUnlockAll
-        )
 
         // 3. Grafis & Suara
         val gfxCard = makeGlassCard("GRAFIS & SUARA")
@@ -304,7 +339,7 @@ class SettingsActivity : AppCompatActivity() {
             }
             setOnClickListener {
                 persistCurrentUiState()
-                Toast.makeText(this@SettingsActivity, "Pengaturan & Cheat disimpan", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@SettingsActivity, "Pengaturan disimpan", Toast.LENGTH_SHORT).show()
                 finish()
             }
         }
@@ -312,6 +347,29 @@ class SettingsActivity : AppCompatActivity() {
 
         scroll.addView(container)
         setContentView(scroll)
+    }
+
+    private fun refreshDifficultyButtonsUi() {
+        for (i in diffButtons.indices) {
+            val active = (i == selectedDifficulty)
+            val face = when {
+                !active -> Color.parseColor("#1E293B")
+                i == 0 -> Color.parseColor("#16A34A")
+                i == 1 -> Color.parseColor("#2563EB")
+                i == 2 -> Color.parseColor("#D97706")
+                else -> Color.parseColor("#DC2626")
+            }
+            val lip = when {
+                !active -> Color.parseColor("#0F172A")
+                i == 0 -> Color.parseColor("#14532D")
+                i == 1 -> Color.parseColor("#1E3A8A")
+                i == 2 -> Color.parseColor("#78350F")
+                else -> Color.parseColor("#7F1D1D")
+            }
+            diffButtons[i].background = create3dPixelButtonDrawable(face, lip)
+            diffButtons[i].setTextColor(if (active) Color.WHITE else Color.parseColor("#94A3B8"))
+        }
+        diffDescText.text = difficultyDescriptions[selectedDifficulty]
     }
 
     private fun persistCurrentUiState() {
@@ -323,12 +381,8 @@ class SettingsActivity : AppCompatActivity() {
             enhancedResolution = swEnhanced.isChecked,
             analogMode = swAnalog.isChecked,
             vsCpuBot = swVsCpuBot.isChecked,
-            hudOpacity = selectedOpacity,
-            cheatInfHp = swInfHp.isChecked,
-            cheatInfStand = swInfStand.isChecked,
-            cheatMaxSuper = swMaxSuper.isChecked,
-            cheatInfTime = swInfTime.isChecked,
-            cheatUnlockAll = swUnlockAll.isChecked
+            botDifficulty = selectedDifficulty,
+            hudOpacity = selectedOpacity
         )
         EmulatorPrefs.save(this, updated)
         EmulatorPrefs.syncToNative(updated)
