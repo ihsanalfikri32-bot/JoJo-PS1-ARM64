@@ -42,6 +42,7 @@ jobs:
         run: |
           set -e
           TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          SYSROOT_LIB="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/26"
           CC_BIN="$TOOLCHAIN/aarch64-linux-android26-clang"
           CXX_BIN="$TOOLCHAIN/aarch64-linux-android26-clang++"
           AR_BIN="$TOOLCHAIN/llvm-ar"
@@ -51,6 +52,23 @@ jobs:
 
           # Android NDK menyatukan pthread ke dalam libc (tidak ada -lpthread terpisah)
           sed -i 's/-lpthread//g' Makefile.libretro
+
+          # Kompilasi modul libretro-common tambahan yang dibutuhkan (dir_list_new, VFS, string_list, file_path)
+          mkdir -p /tmp/lr_extra
+          EXTRA_SRCS=(
+            "deps/libretro-common/lists/dir_list.c"
+            "deps/libretro-common/lists/string_list.c"
+            "deps/libretro-common/file/file_path.c"
+            "deps/libretro-common/vfs/vfs_implementation.c"
+          )
+          EXTRA_OBJS=()
+          for src in "${EXTRA_SRCS[@]}"; do
+            if [ -f "$src" ]; then
+              obj="/tmp/lr_extra/$(basename "${src%.c}").o"
+              "$CC_BIN" -O2 -fPIC -DNO_CONFIG_H -Iinclude -Ideps/libretro-common/include -c "$src" -o "$obj"
+              EXTRA_OBJS+=("$obj")
+            fi
+          done
 
           if ! make -j"$(nproc)" -f Makefile.libretro \
               platform=unix \
@@ -63,7 +81,7 @@ jobs:
               LD="$CXX_BIN" \
               AR="$AR_BIN"; then
             echo "Fallback: membangun PCSX-ReARMed dengan mode C interpreter..."
-            make -f Makefile.libretro platform=unix ARCH=arm64 clean || true
+            rm -rf obj pcsx_rearmed_libretro.so
             make -j"$(nproc)" -f Makefile.libretro \
               platform=unix \
               ARCH=arm64 \
@@ -76,14 +94,56 @@ jobs:
               AR="$AR_BIN"
           fi
 
-          SO_FILE=$(find . -maxdepth 1 -name "*libretro*.so" | head -n 1)
-          if [ -z "$SO_FILE" ]; then
-            echo "ERROR: File .so libretro tidak ditemukan setelah kompilasi."
-            exit 1
-          fi
+          # Tautkan ulang shared library dengan objek libretro-common tambahan agar simbol seperti dir_list_new tersedia
+          "$CXX_BIN" -shared -Wl,--gc-sections -Wl,--allow-multiple-definition \
+            $(find obj -name "*.o") "${EXTRA_OBJS[@]}" \
+            -lm -ldl -llog -o pcsx_rearmed_libretro.so
+
+          # Verifikasi seluruh simbol dinamis kuat (U) tersedia di Android API 26 sebelum lanjut
+          python3 - << EOF
+          import subprocess, sys
+
+          nm = "$TOOLCHAIN/llvm-nm"
+          sysroot = "$SYSROOT_LIB"
+          so_path = "pcsx_rearmed_libretro.so"
+
+          def get_defined(path):
+              out = subprocess.check_output([nm, "-D", "--defined-only", path], text=True)
+              syms = set()
+              for line in out.splitlines():
+                  parts = line.split()
+                  if len(parts) >= 3:
+                      syms.add(parts[-1].split("@")[0])
+              return syms
+
+          defined_in_so = get_defined(so_path)
+          for req in ["retro_init", "retro_load_game", "retro_run", "dir_list_new"]:
+              if req not in defined_in_so:
+                  print(f"ERROR: Simbol wajib tidak ditemukan di {so_path}: {req}", file=sys.stderr)
+                  sys.exit(1)
+
+          android_syms = set()
+          for lib in ["libc.so", "libm.so", "libdl.so", "liblog.so"]:
+              android_syms |= get_defined(f"{sysroot}/{lib}")
+
+          undef_out = subprocess.check_output([nm, "-D", "-u", so_path], text=True)
+          missing = []
+          for line in undef_out.splitlines():
+              parts = line.split()
+              if len(parts) >= 2 and parts[0] == "U":
+                  sym = parts[-1].split("@")[0]
+                  if sym not in android_syms and not sym.startswith("__aeabi_"):
+                      missing.append(sym)
+
+          if missing:
+              print("ERROR: Simbol unresolved yang tidak ada di Android NDK:", missing, file=sys.stderr)
+              sys.exit(1)
+
+          print("OK: Seluruh simbol libpcsx_rearmed.so terverifikasi lengkap (termasuk dir_list_new)!")
+          EOF
 
           mkdir -p "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a"
-          cp "$SO_FILE" "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libpcsx_rearmed.so"
+          cp pcsx_rearmed_libretro.so "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libpcsx_rearmed.so"
           "$TOOLCHAIN/llvm-strip" --strip-unneeded "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libpcsx_rearmed.so"
           ls -lh "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libpcsx_rearmed.so"
 
@@ -138,3 +198,4 @@ jobs:
           name: JoJo-PS1-ARM64-Full-APK
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+          
