@@ -80,8 +80,7 @@ class MainActivity : AppCompatActivity() {
                 val err = runCatching { NativeCore.nativeGetLastError() }.getOrDefault("")
                 playButton.visibility = View.GONE
                 statusText.text = if (err.isNotEmpty()) {
-                    "Peringatan Core: $err
-Tekan IMPORT GAME untuk memilih ROM."
+                    "Peringatan Core: $err\nTekan IMPORT GAME untuk memilih ROM."
                 } else {
                     "Core belum siap, tetapi kamu tetap bisa tekan IMPORT GAME."
                 }
@@ -89,8 +88,7 @@ Tekan IMPORT GAME untuk memilih ROM."
         } catch (t: Throwable) {
             isCoreReady = false
             playButton.visibility = View.GONE
-            statusText.text = "Info Native: ${t.message ?: "library belum dimuat"}
-Tekan IMPORT GAME."
+            statusText.text = "Info Native: ${t.message ?: "library belum dimuat"}\nTekan IMPORT GAME."
         }
 
         importButton.isEnabled = true
@@ -106,14 +104,12 @@ Tekan IMPORT GAME."
                 readyGameFile = file
                 playButton.visibility = View.VISIBLE
                 playButton.isEnabled = true
-                statusText.text = "BIOS PS1 & Core ARM64 siap.
-Game tersimpan: ${file.name}"
+                statusText.text = "BIOS PS1 & Core ARM64 siap.\nGame tersimpan: ${file.name}"
                 return
             }
         }
         playButton.visibility = View.GONE
-        statusText.text = "BIOS PS1 sudah tertanam otomatis.
-Impor file game (.chd, .bin, .iso, .zip) untuk langsung bermain."
+        statusText.text = "BIOS PS1 sudah tertanam otomatis.\nImpor file game (.chd, .bin, .iso, .zip) untuk langsung bermain."
     }
 
     private fun setupLauncherUi() {
@@ -241,12 +237,13 @@ Impor file game (.chd, .bin, .iso, .zip) untuk langsung bermain."
                 false
             }
             val nativeErr = runCatching { NativeCore.nativeGetLastError() }.getOrDefault("")
+            val suffix = if (nativeErr.isNotEmpty()) "\n$nativeErr" else ""
             updateUiSafe(
                 loading = false,
                 message = if (loaded) {
                     "Game siap dimainkan: ${game.name}"
                 } else {
-                    "Gagal memuat ROM: ${game.name}${if (nativeErr.isNotEmpty()) "\n$nativeErr" else ""}"
+                    "Gagal memuat ROM: ${game.name}$suffix"
                 },
                 openGameScreen = loaded
             )
@@ -262,8 +259,7 @@ Impor file game (.chd, .bin, .iso, .zip) untuk langsung bermain."
                 val ext = displayName.substringAfterLast('.', "").lowercase(Locale.ROOT)
 
                 if (ext !in supportedExtensions) {
-                    updateUiSafe(false, "Format tidak didukung: .$ext
-Gunakan .chd, .bin, .iso, .pbp, .cue, atau .zip")
+                    updateUiSafe(false, "Format tidak didukung: .$ext\nGunakan .chd, .bin, .iso, .pbp, .cue, atau .zip")
                     return@execute
                 }
 
@@ -301,12 +297,13 @@ Gunakan .chd, .bin, .iso, .pbp, .cue, atau .zip")
                 }
 
                 val nativeErr = runCatching { NativeCore.nativeGetLastError() }.getOrDefault("")
+                val suffix = if (nativeErr.isNotEmpty()) "\n$nativeErr" else ""
                 updateUiSafe(
                     loading = false,
                     message = if (launched) {
                         "Game dimuat: ${importedFile.name}"
                     } else {
-                        "Game tersimpan: ${importedFile.name}${if (nativeErr.isNotEmpty()) "\n$nativeErr" else ""}"
+                        "Game tersimpan: ${importedFile.name}$suffix"
                     },
                     openGameScreen = launched
                 )
