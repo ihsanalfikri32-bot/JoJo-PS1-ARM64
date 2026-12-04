@@ -104,7 +104,7 @@ static bool g_core_initialized = false;
 static bool g_game_loaded = false;
 static bool g_vars_dirty = true;
 
-// Video Buffer (RGBA8888)
+// Video Buffer (ARGB_8888)
 static std::mutex g_video_mutex;
 static std::vector<uint32_t> g_frame_buffer;
 static unsigned g_video_width = 320;
@@ -154,12 +154,10 @@ static std::string get_rom_stem(const std::string &rom_path) {
 static void format_blank_ps1_memcard(uint8_t *buf) {
     std::memset(buf, 0x00, 131072);
 
-    // Block 0: Header frame ("MC")
     buf[0] = 'M';
     buf[1] = 'C';
-    buf[127] = 0x0E; // XOR checksum ('M' ^ 'C')
+    buf[127] = 0x0E;
 
-    // Blocks 1..15: Directory frames (0xA0 = free block)
     for (int block = 1; block < 16; ++block) {
         uint8_t *dir = buf + (block * 128);
         dir[0] = 0xA0;
@@ -172,7 +170,6 @@ static void format_blank_ps1_memcard(uint8_t *buf) {
         dir[127] = xor_sum;
     }
 
-    // Blocks 16..35: Broken sector replacement table
     for (int block = 16; block < 36; ++block) {
         uint8_t *sec = buf + (block * 128);
         sec[0] = 0xFF;
@@ -188,7 +185,6 @@ static void format_blank_ps1_memcard(uint8_t *buf) {
         sec[127] = xor_sum;
     }
 
-    // Block 63: Header backup frame
     std::memcpy(buf + (63 * 128), buf, 128);
 }
 
@@ -300,30 +296,21 @@ static void apply_jojo_usa_cheats() {
     uint8_t *ram = get_ps1_main_ram(&ram_size);
     if (!ram || ram_size < 0x100000) return;
 
-    // 1. Infinite HP Player 1 (SLUS-01060: 800C4F98 & 800C4F9A)
     if (g_cheat_inf_hp) {
         write_ram16(ram, ram_size, 0x0C4F98, 0x0090);
         write_ram16(ram, ram_size, 0x0C4F9A, 0x0090);
     }
-
-    // 2. Infinite Stand Gauge Player 1 (SLUS-01060: 800C523E & 800C5240)
     if (g_cheat_inf_stand) {
         write_ram16(ram, ram_size, 0x0C523E, 0x0064);
         write_ram16(ram, ram_size, 0x0C5240, 0x0064);
     }
-
-    // 3. Max Super Combo Gauge Player 1 (SLUS-01060: 800C5262 & 800C5264)
     if (g_cheat_max_super) {
         write_ram8(ram, ram_size, 0x0C5262, 0x64);
         write_ram8(ram, ram_size, 0x0C5264, 0x0A);
     }
-
-    // 4. Infinite Round Timer (SLUS-01060: 800C4A50)
     if (g_cheat_inf_time) {
         write_ram8(ram, ram_size, 0x0C4A50, 0x63);
     }
-
-    // 5. Unlock All Secret Characters, Modes & Gallery (SLUS-01060: 800BF854..800BF866)
     if (g_cheat_unlock_all) {
         for (uint32_t addr = 0x0BF854; addr <= 0x0BF866; addr += 2) {
             write_ram16(ram, ram_size, addr, 0xFFFF);
@@ -379,8 +366,6 @@ static bool core_environment_cb(unsigned cmd, void *data) {
                 var->value = g_dithering ? "enabled" : "disabled";
                 return true;
             }
-            // Keep internal GPU NEON enhancement disabled on ARM64 to prevent gpu_unai SIGSEGV;
-            // 2x sharp scaling is performed safely in core_video_refresh_cb instead.
             if (key == "pcsx_rearmed_neon_enhancement_enable") {
                 var->value = "disabled";
                 return true;
@@ -402,6 +387,13 @@ static bool core_environment_cb(unsigned cmd, void *data) {
         default:
             return false;
     }
+}
+
+static inline uint32_t pack_argb8888(uint8_t r, uint8_t g, uint8_t b) {
+    return (0xFFu << 24) |
+           (static_cast<uint32_t>(r) << 16) |
+           (static_cast<uint32_t>(g) << 8) |
+           static_cast<uint32_t>(b);
 }
 
 static void core_video_refresh_cb(const void *data, unsigned width, unsigned height, size_t pitch) {
@@ -428,11 +420,16 @@ static void core_video_refresh_cb(const void *data, unsigned width, unsigned hei
                 const auto *src32 = reinterpret_cast<const uint32_t *>(row);
                 for (unsigned x = 0; x < width; ++x) {
                     uint32_t c = src32[x];
-                    uint8_t r = (c >> 16) & 0xFF;
-                    uint8_t g = (c >> 8) & 0xFF;
-                    uint8_t b = c & 0xFF;
-                    dst_row[x] = (0xFFu << 24) | (static_cast<uint32_t>(b) << 16) |
-                                 (static_cast<uint32_t>(g) << 8) | r;
+                    dst_row[x] = 0xFF000000u | (c & 0x00FFFFFFu);
+                }
+            } else if (g_pixel_format == RETRO_PIXEL_FORMAT_0RGB1555) {
+                const auto *src16 = reinterpret_cast<const uint16_t *>(row);
+                for (unsigned x = 0; x < width; ++x) {
+                    uint16_t p = src16[x];
+                    uint8_t r = ((p >> 10) & 0x1F) * 255 / 31;
+                    uint8_t g = ((p >> 5) & 0x1F) * 255 / 31;
+                    uint8_t b = (p & 0x1F) * 255 / 31;
+                    dst_row[x] = pack_argb8888(r, g, b);
                 }
             } else {
                 const auto *src16 = reinterpret_cast<const uint16_t *>(row);
@@ -441,8 +438,7 @@ static void core_video_refresh_cb(const void *data, unsigned width, unsigned hei
                     uint8_t r = ((p >> 11) & 0x1F) * 255 / 31;
                     uint8_t g = ((p >> 5) & 0x3F) * 255 / 63;
                     uint8_t b = (p & 0x1F) * 255 / 31;
-                    dst_row[x] = (0xFFu << 24) | (static_cast<uint32_t>(b) << 16) |
-                                 (static_cast<uint32_t>(g) << 8) | r;
+                    dst_row[x] = pack_argb8888(r, g, b);
                 }
             }
         } else {
@@ -452,16 +448,24 @@ static void core_video_refresh_cb(const void *data, unsigned width, unsigned hei
             if (g_pixel_format == RETRO_PIXEL_FORMAT_XRGB8888) {
                 const auto *src32 = reinterpret_cast<const uint32_t *>(row);
                 for (unsigned x = 0; x < width; ++x) {
-                    uint32_t c = src32[x];
-                    uint8_t r = (c >> 16) & 0xFF;
-                    uint8_t g = (c >> 8) & 0xFF;
-                    uint8_t b = c & 0xFF;
-                    uint32_t rgba = (0xFFu << 24) | (static_cast<uint32_t>(b) << 16) |
-                                    (static_cast<uint32_t>(g) << 8) | r;
-                    dst_row0[x * 2]     = rgba;
-                    dst_row0[x * 2 + 1] = rgba;
-                    dst_row1[x * 2]     = rgba;
-                    dst_row1[x * 2 + 1] = rgba;
+                    uint32_t argb = 0xFF000000u | (src32[x] & 0x00FFFFFFu);
+                    dst_row0[x * 2]     = argb;
+                    dst_row0[x * 2 + 1] = argb;
+                    dst_row1[x * 2]     = argb;
+                    dst_row1[x * 2 + 1] = argb;
+                }
+            } else if (g_pixel_format == RETRO_PIXEL_FORMAT_0RGB1555) {
+                const auto *src16 = reinterpret_cast<const uint16_t *>(row);
+                for (unsigned x = 0; x < width; ++x) {
+                    uint16_t p = src16[x];
+                    uint8_t r = ((p >> 10) & 0x1F) * 255 / 31;
+                    uint8_t g = ((p >> 5) & 0x1F) * 255 / 31;
+                    uint8_t b = (p & 0x1F) * 255 / 31;
+                    uint32_t argb = pack_argb8888(r, g, b);
+                    dst_row0[x * 2]     = argb;
+                    dst_row0[x * 2 + 1] = argb;
+                    dst_row1[x * 2]     = argb;
+                    dst_row1[x * 2 + 1] = argb;
                 }
             } else {
                 const auto *src16 = reinterpret_cast<const uint16_t *>(row);
@@ -470,12 +474,11 @@ static void core_video_refresh_cb(const void *data, unsigned width, unsigned hei
                     uint8_t r = ((p >> 11) & 0x1F) * 255 / 31;
                     uint8_t g = ((p >> 5) & 0x3F) * 255 / 63;
                     uint8_t b = (p & 0x1F) * 255 / 31;
-                    uint32_t rgba = (0xFFu << 24) | (static_cast<uint32_t>(b) << 16) |
-                                    (static_cast<uint32_t>(g) << 8) | r;
-                    dst_row0[x * 2]     = rgba;
-                    dst_row0[x * 2 + 1] = rgba;
-                    dst_row1[x * 2]     = rgba;
-                    dst_row1[x * 2 + 1] = rgba;
+                    uint32_t argb = pack_argb8888(r, g, b);
+                    dst_row0[x * 2]     = argb;
+                    dst_row0[x * 2 + 1] = argb;
+                    dst_row1[x * 2]     = argb;
+                    dst_row1[x * 2 + 1] = argb;
                 }
             }
         }
