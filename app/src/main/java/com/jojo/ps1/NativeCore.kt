@@ -35,6 +35,8 @@ object NativeCore {
     external fun nativeRunFrame()
     external fun nativeSaveMemoryCard()
     external fun nativeSetInputState(buttonMask: Int, lx: Int, ly: Int, rx: Int, ry: Int)
+    external fun nativeSetP2ManualInput(active: Boolean, buttonMask: Int)
+    external fun nativeIsP2ManualActive(): Boolean
 
     external fun nativeApplyConfig(
         bilinear: Int,
@@ -43,15 +45,8 @@ object NativeCore {
         dithering: Int,
         enhancedRes: Int,
         analogMode: Int,
-        vsCpuBot: Int
-    )
-
-    external fun nativeSetCheats(
-        infHp: Boolean,
-        infStand: Boolean,
-        maxSuper: Boolean,
-        infTime: Boolean,
-        unlockAll: Boolean
+        vsCpuBot: Int,
+        botDifficulty: Int
     )
 
     external fun nativeGetVideoWidth(): Int
