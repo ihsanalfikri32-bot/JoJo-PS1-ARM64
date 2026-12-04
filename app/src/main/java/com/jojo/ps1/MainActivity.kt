@@ -25,6 +25,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var playButton: Button
     private var importedRomFile: File? = null
     private var coreReady: Boolean = false
+    private var initErrorDetail: String = ""
 
     private val pickRomLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -140,9 +141,17 @@ class MainActivity : AppCompatActivity() {
         val sysDir = File(filesDir, "system").apply { mkdirs() }
         val saveDir = File(filesDir, "saves").apply { mkdirs() }
 
-        coreReady = runCatching {
-            NativeCore.nativeInitCore(sysDir.absolutePath, saveDir.absolutePath)
-        }.getOrDefault(false)
+        initErrorDetail = ""
+        coreReady = try {
+            val ok = NativeCore.nativeInitCore(sysDir.absolutePath, saveDir.absolutePath)
+            if (!ok) {
+                initErrorDetail = NativeCore.nativeGetLastError()
+            }
+            ok
+        } catch (t: Throwable) {
+            initErrorDetail = "${t.javaClass.simpleName}: ${t.message ?: "JNI gagal dimuat"}"
+            false
+        }
 
         val cfg = EmulatorPrefs.load(this)
         EmulatorPrefs.syncToNative(cfg)
@@ -175,7 +184,7 @@ class MainActivity : AppCompatActivity() {
             statusText.text = if (coreReady) {
                 "ROM Siap Dimainkan:\n${rom.name}\nBIOS: SCPH1001 (Embedded)"
             } else {
-                val err = runCatching { NativeCore.nativeGetLastError() }.getOrDefault("")
+                val err = initErrorDetail.ifBlank { "Core belum aktif" }
                 "ROM Terpasang: ${rom.name}\nPeringatan Core: $err"
             }
         } else {
@@ -183,7 +192,7 @@ class MainActivity : AppCompatActivity() {
             statusText.text = if (coreReady) {
                 "Core PS1 ARM64 Siap.\nTekan IMPORT GAME untuk memilih ROM."
             } else {
-                val err = runCatching { NativeCore.nativeGetLastError() }.getOrDefault("")
+                val err = initErrorDetail.ifBlank { "Core belum aktif" }
                 "Peringatan Core: $err\nTekan IMPORT GAME untuk memilih ROM."
             }
         }
@@ -191,9 +200,18 @@ class MainActivity : AppCompatActivity() {
 
     private fun importRomFromUri(uri: Uri) {
         statusText.text = "Menyalin ROM ke penyimpanan internal..."
-        val fileName = resolveDisplayName(uri) ?: "game_ps1.bin"
+        val rawName = resolveDisplayName(uri) ?: "game_ps1.bin"
+        val dotIdx = rawName.lastIndexOf('.')
+        val safeName = if (dotIdx > 0) {
+            val base = rawName.substring(0, dotIdx).replace(Regex("[^A-Za-z0-9._-]"), "_")
+            val ext = rawName.substring(dotIdx)
+            "$base$ext"
+        } else {
+            rawName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        }
+
         val romDir = File(filesDir, "roms").apply { mkdirs() }
-        val targetFile = File(romDir, fileName)
+        val targetFile = File(romDir, safeName)
 
         val copied = runCatching {
             contentResolver.openInputStream(uri)?.use { input ->
@@ -215,7 +233,7 @@ class MainActivity : AppCompatActivity() {
             .putString("last_rom_path", targetFile.absolutePath)
             .apply()
 
-        Toast.makeText(this, "ROM berhasil diimpor: $fileName", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "ROM berhasil diimpor: $safeName", Toast.LENGTH_SHORT).show()
         updateLauncherUi()
     }
 
@@ -230,13 +248,21 @@ class MainActivity : AppCompatActivity() {
             initializeCoreAndRestoreRom()
         }
 
-        val loaded = runCatching {
-            NativeCore.nativeLoadGame(rom.absolutePath)
-        }.getOrDefault(false)
+        var loadError = ""
+        val loaded = try {
+            val ok = NativeCore.nativeLoadGame(rom.absolutePath)
+            if (!ok) {
+                loadError = NativeCore.nativeGetLastError()
+            }
+            ok
+        } catch (t: Throwable) {
+            loadError = "${t.javaClass.simpleName}: ${t.message ?: "JNI error"}"
+            false
+        }
 
         if (!loaded) {
-            val nativeErr = runCatching { NativeCore.nativeGetLastError() }.getOrDefault("Unknown error")
-            statusText.text = "Gagal memuat ROM:\n${rom.name}\n$nativeErr"
+            val detail = loadError.ifBlank { initErrorDetail }.ifBlank { "Gagal inisialisasi JNI" }
+            statusText.text = "Gagal memuat ROM:\n${rom.name}\n$detail"
             return
         }
 
