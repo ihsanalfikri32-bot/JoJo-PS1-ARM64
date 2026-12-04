@@ -76,7 +76,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(12), dp(5), dp(12), dp(5))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(6f).toFloat()
+                cornerRadius = dp(6).toFloat()
                 setColor(Color.parseColor("#1E293B"))
                 setStroke(dp(1), Color.parseColor("#38BDF8"))
             }
@@ -102,7 +102,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(12), dp(10), dp(12), dp(10))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(8f).toFloat()
+                cornerRadius = dp(8).toFloat()
                 setColor(Color.parseColor("#0F172A"))
                 setStroke(dp(1), Color.parseColor("#334155"))
             }
@@ -374,7 +374,7 @@ class MainActivity : AppCompatActivity() {
     private fun createGlass3dPanelDrawable(): LayerDrawable {
         val shadow = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(12f).toFloat()
+            cornerRadius = dp(12).toFloat()
             setColor(Color.parseColor("#03060C"))
         }
         val glass = GradientDrawable(
@@ -385,7 +385,7 @@ class MainActivity : AppCompatActivity() {
             )
         ).apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(12f).toFloat()
+            cornerRadius = dp(12).toFloat()
             setStroke(dp(1), Color.parseColor("#64748B"))
         }
         return LayerDrawable(arrayOf(shadow, glass)).apply {
@@ -396,12 +396,12 @@ class MainActivity : AppCompatActivity() {
     private fun create3dPixelButtonDrawable(faceColor: Int, lipColor: Int): LayerDrawable {
         val lip = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(8f).toFloat()
+            cornerRadius = dp(8).toFloat()
             setColor(lipColor)
         }
         val face = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(8f).toFloat()
+            cornerRadius = dp(8).toFloat()
             setColor(faceColor)
             setStroke(dp(1), Color.argb(135, 255, 255, 255))
         }
