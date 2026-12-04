@@ -1,4 +1,4 @@
-package com.jojo.psx
+package com.jojo.ps1
 
 import android.annotation.SuppressLint
 import android.content.Context
@@ -27,16 +27,13 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import kotlin.math.atan2
-import kotlin.math.cos
 import kotlin.math.hypot
-import kotlin.math.sin
 
 class GameActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_EDIT_HUD_LAYOUT = "extra_edit_hud_layout"
 
-        // Libretro standard joypad bit positions
         private const val BTN_B_CROSS    = 1 shl 0
         private const val BTN_Y_SQUARE   = 1 shl 1
         private const val BTN_SELECT     = 1 shl 2
@@ -252,7 +249,6 @@ class GameActivity : AppCompatActivity() {
 
                 val copied = NativeCore.nativeCopyVideoFrame(pixelBuf)
                 if (copied >= needed) {
-                    // Convert native ABGR pixels to Android Bitmap ARGB_8888
                     for (i in 0 until needed) {
                         val c = pixelBuf[i]
                         pixelBuf[i] = (c and -0x100ff01) or
@@ -320,7 +316,6 @@ class GameActivity : AppCompatActivity() {
             }
         }
 
-        // 1. Directional Pad / Virtual Stick (Bottom-Left)
         val dpadSize = dp(156)
         val dpadView = VirtualDpadView(this) { dirMask, ax, ay ->
             val clearDirs = BTN_UP or BTN_DOWN or BTN_LEFT or BTN_RIGHT
@@ -330,7 +325,6 @@ class GameActivity : AppCompatActivity() {
         }
         placeControl("dpad", dpadView, dpadSize, dpadSize, dp(26).toFloat(), (screenH - dpadSize - dp(22)).toFloat())
 
-        // 2. Shoulder Buttons L1 & L2
         val shoulderSize = dp(56)
         placeControl(
             "btn_l2",
@@ -349,7 +343,6 @@ class GameActivity : AppCompatActivity() {
             (screenH - dpadSize - dp(72)).toFloat()
         )
 
-        // 3. Shoulder Buttons R1 & R2
         placeControl(
             "btn_r2",
             createPadButton("R2", "", 0, BTN_R2),
@@ -367,7 +360,6 @@ class GameActivity : AppCompatActivity() {
             (screenH - dp(228)).toFloat()
         )
 
-        // 4. Action Face Buttons (Triangle, Square, Cross, Circle)
         val faceSize = dp(62)
         val rightAnchorX = screenW - faceSize - dp(24)
         val bottomAnchorY = screenH - faceSize - dp(20)
@@ -405,7 +397,6 @@ class GameActivity : AppCompatActivity() {
             (bottomAnchorY - dp(108)).toFloat()
         )
 
-        // 5. SELECT & START (Top-Center)
         val sysSize = dp(48)
         val centerX = screenW / 2f
         placeControl(
@@ -425,7 +416,6 @@ class GameActivity : AppCompatActivity() {
             dp(10).toFloat()
         )
 
-        // 6. Save & Exit / Done Editing Button (Top-Right)
         if (isEditLayoutMode) {
             val doneBtn = Button(this).apply {
                 text = "SELESAI ATUR TOMBOL"
@@ -541,9 +531,6 @@ class GameActivity : AppCompatActivity() {
         ).toInt()
     }
 
-    // =========================================================================
-    // Custom Views for Game Viewport & Glass Arcade Touch Controls
-    // =========================================================================
     private class GameSurfaceView(context: Context) : View(context) {
         private val lock = Any()
         private var frameBitmap: Bitmap? = null
@@ -577,7 +564,6 @@ class GameActivity : AppCompatActivity() {
                 val viewH = height.toFloat()
                 if (viewW <= 0f || viewH <= 0f) return
 
-                // Maintain classic PS1 4:3 aspect ratio centered on screen
                 val targetAspect = 4f / 3f
                 var drawW = viewH * targetAspect
                 var drawH = viewH
