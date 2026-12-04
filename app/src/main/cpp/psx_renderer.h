@@ -29,6 +29,7 @@ void OnSurfaceCreated() noexcept;
 void OnSurfaceChanged(int surfaceWidth, int surfaceHeight) noexcept;
 void SetVideoOptions(bool widescreenStretch, bool bilinearFilter) noexcept;
 void SetPixelFormat(enum retro_pixel_format fmt) noexcept;
+void ClearFrameBuffer() noexcept;
 
 void SubmitCoreFrame(const void* data, unsigned width, unsigned height, size_t pitch) noexcept;
 void DrawCurrentTexture() noexcept;

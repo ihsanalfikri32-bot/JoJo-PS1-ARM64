@@ -133,6 +133,7 @@ void OnSurfaceCreated() noexcept {
     glBindTexture(GL_TEXTURE_2D, g_texture);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
 
     g_uploadedWidth = 0;
     g_uploadedHeight = 0;
@@ -150,9 +151,7 @@ void OnSurfaceChanged(int surfaceWidth, int surfaceHeight) noexcept {
 }
 
 void SetVideoOptions(bool widescreenStretch, bool bilinearFilter) noexcept {
-    if (g_widescreenStretch != widescreenStretch) {
-        g_widescreenStretch = widescreenStretch;
-    }
+    g_widescreenStretch = widescreenStretch;
     if (g_bilinearFilter != bilinearFilter) {
         g_bilinearFilter = bilinearFilter;
         g_filterDirty = true;
@@ -161,6 +160,12 @@ void SetVideoOptions(bool widescreenStretch, bool bilinearFilter) noexcept {
 
 void SetPixelFormat(enum retro_pixel_format fmt) noexcept {
     g_pixelFormat = fmt;
+}
+
+void ClearFrameBuffer() noexcept {
+    std::lock_guard<std::mutex> lock(g_fbMutex);
+    std::fill(g_rgbaBuffer.begin(), g_rgbaBuffer.end(), 0xFF000000u);
+    g_frameDirty = true;
 }
 
 void SubmitCoreFrame(const void* data, unsigned width, unsigned height, size_t pitch) noexcept {
@@ -234,6 +239,7 @@ void DrawCurrentTexture() noexcept {
 
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, g_texture);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
 
     if (g_filterDirty) {
         const GLint filter = g_bilinearFilter ? GL_LINEAR : GL_NEAREST;

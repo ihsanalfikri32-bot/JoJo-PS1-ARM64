@@ -51,6 +51,7 @@ std::string g_systemDir;
 std::string g_saveDir;
 std::string g_loadedRomPath;
 std::string g_loadedRomTitle;
+std::string g_lastError;
 
 std::atomic<uint16_t> g_padMask{0};
 std::atomic<int16_t> g_analogX{0};
@@ -248,7 +249,8 @@ template <typename T>
 bool LoadSymbol(void* handle, const char* name, T& outFn) {
     outFn = reinterpret_cast<T>(dlsym(handle, name));
     if (outFn == nullptr) {
-        LOGE("Simbol Libretro tidak ditemukan: %s", name);
+        g_lastError = std::string("Simbol Libretro tidak ditemukan: ") + name;
+        LOGE("%s", g_lastError.c_str());
         return false;
     }
     return true;
@@ -261,7 +263,9 @@ bool LoadLibretroCoreLocked() {
 
     void* handle = dlopen("libpcsx_rearmed.so", RTLD_LAZY | RTLD_LOCAL);
     if (handle == nullptr) {
-        LOGE("Gagal memuat libpcsx_rearmed.so: %s", dlerror());
+        const char* err = dlerror();
+        g_lastError = std::string("dlopen libpcsx_rearmed.so gagal: ") + (err ? err : "unknown");
+        LOGE("%s", g_lastError.c_str());
         return false;
     }
 
@@ -298,6 +302,7 @@ bool LoadLibretroCoreLocked() {
     g_core.retro_set_input_state(CoreInputStateCallback);
     g_core.retro_init();
 
+    g_lastError.clear();
     LOGI("Core PS1 libpcsx_rearmed.so berhasil dimuat (API v%u).", g_core.retro_api_version());
     return true;
 }
@@ -308,6 +313,14 @@ std::string ExtractFileNameOnly(const std::string& path) {
 }
 
 } // namespace
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_jojo_psx_NativeCore_nativeGetLastError(
+        JNIEnv* env,
+        jobject /* thiz */) {
+    std::lock_guard<std::mutex> lock(g_coreMutex);
+    return env->NewStringUTF(g_lastError.c_str());
+}
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_jojo_psx_NativeCore_nativeInitCore(
@@ -338,7 +351,8 @@ Java_com_jojo_psx_NativeCore_nativeInitCore(
     mkdir(g_saveDir.c_str(), 0755);
 
     if (!psx::bios::EnsureEmbeddedBiosInstalledToDir(g_systemDir)) {
-        LOGE("Gagal menyiapkan BIOS tertanam SCPH1001.BIN.");
+        g_lastError = "Gagal menulis BIOS tertanam SCPH1001.BIN ke storage internal.";
+        LOGE("%s", g_lastError.c_str());
         return JNI_FALSE;
     }
 
@@ -374,6 +388,9 @@ Java_com_jojo_psx_NativeCore_nativeLoadGame(
     if (g_gameRunning && g_core.retro_unload_game != nullptr) {
         g_core.retro_unload_game();
         g_gameRunning = false;
+        g_loadedRomPath.clear();
+        psx::render::ClearFrameBuffer();
+        psx::audio::ClearAudioBuffer();
     }
 
     struct retro_game_info info{};
@@ -383,6 +400,7 @@ Java_com_jojo_psx_NativeCore_nativeLoadGame(
     info.meta = nullptr;
 
     if (!g_core.retro_load_game(&info)) {
+        g_lastError = "Core PCSX-ReARMed gagal memuat file ROM (pastikan format .chd, .cue/.bin, atau .pbp valid).";
         LOGE("retro_load_game gagal untuk ROM: %s", romPath.c_str());
         return JNI_FALSE;
     }
@@ -399,6 +417,7 @@ Java_com_jojo_psx_NativeCore_nativeLoadGame(
     g_loadedRomPath = romPath;
     g_loadedRomTitle = ExtractFileNameOnly(romPath);
     g_gameRunning = true;
+    g_lastError.clear();
 
     LOGI("Game PS1 berhasil dijalankan: %s (FPS=%.2f, Audio=%d Hz)",
          g_loadedRomTitle.c_str(),
@@ -413,6 +432,7 @@ Java_com_jojo_psx_NativeCore_nativeResetGame(
         jobject /* thiz */) {
     std::lock_guard<std::mutex> lock(g_coreMutex);
     if (g_gameRunning && g_core.retro_reset != nullptr) {
+        psx::audio::ClearAudioBuffer();
         g_core.retro_reset();
         LOGI("Core PS1 di-reset.");
     }

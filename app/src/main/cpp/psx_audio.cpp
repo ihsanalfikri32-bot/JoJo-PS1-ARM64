@@ -108,6 +108,10 @@ void ShutdownAudio() noexcept {
         g_stream = nullptr;
         g_currentSampleRate = 0;
     }
+    ClearAudioBuffer();
+}
+
+void ClearAudioBuffer() noexcept {
     g_readPos.store(0, std::memory_order_relaxed);
     g_writePos.store(0, std::memory_order_relaxed);
 }
