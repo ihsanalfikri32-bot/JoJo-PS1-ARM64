@@ -128,6 +128,7 @@ static unsigned g_pixel_format = RETRO_PIXEL_FORMAT_RGB565;
 // Audio Buffer
 static std::mutex g_audio_mutex;
 static std::vector<int16_t> g_audio_buffer;
+static constexpr size_t MAX_AUDIO_SAMPLES = 131072;
 
 // Input State
 static uint16_t g_joypad_mask = 0;
@@ -141,7 +142,8 @@ static bool g_p2_manual_mode = false;
 static uint16_t g_p2_manual_mask = 0;
 static uint16_t g_p2_cpu_mask = 0;
 
-// Options State
+// Options State (Bot AI permanently locked to HARD = 2)
+static constexpr int PERMANENT_BOT_DIFFICULTY = 2;
 static bool g_bilinear = true;
 static int  g_frameskip = 0;
 static bool g_sound_enabled = true;
@@ -149,12 +151,12 @@ static bool g_dithering = true;
 static bool g_enhanced_res = false;
 static bool g_analog_mode = false;
 static bool g_vs_cpu_bot = true;
-static int  g_bot_difficulty = 2;
+static int  g_bot_difficulty = PERMANENT_BOT_DIFFICULTY;
 
 static int g_sram_autosave_counter = 0;
 static std::vector<uint8_t> g_last_saved_sram;
 
-// Region & Dynamic Fighter Struct Offsets
+// Region Offsets
 static bool g_region_detected = false;
 static int32_t g_region_delta = 0;
 
@@ -324,7 +326,7 @@ static void load_sram_into_core() {
 }
 
 // ============================================================================
-// PS1 RAM Inspection & Region Detection
+// PS1 RAM Inspection (Supports 16-bit & 32-bit Fixed-Point Coordinates)
 // ============================================================================
 static const uint8_t *get_ps1_main_ram(size_t *out_size) {
     if (p_retro_get_memory_data && p_retro_get_memory_size) {
@@ -345,17 +347,21 @@ static const uint8_t *get_ps1_main_ram(size_t *out_size) {
     return nullptr;
 }
 
-static inline uint8_t read_ram8(const uint8_t *ram, size_t ram_size, int32_t offset) {
-    if (offset >= 0 && static_cast<size_t>(offset) < ram_size) {
-        return ram[offset];
-    }
-    return 0;
-}
-
 static inline uint16_t read_ram16(const uint8_t *ram, size_t ram_size, int32_t offset) {
     if (offset >= 0 && static_cast<size_t>(offset + 1) < ram_size) {
         return static_cast<uint16_t>(ram[offset]) |
                (static_cast<uint16_t>(ram[offset + 1]) << 8);
+    }
+    return 0;
+}
+
+static inline int32_t read_ram32(const uint8_t *ram, size_t ram_size, int32_t offset) {
+    if (offset >= 0 && static_cast<size_t>(offset + 3) < ram_size) {
+        uint32_t v = static_cast<uint32_t>(ram[offset]) |
+                     (static_cast<uint32_t>(ram[offset + 1]) << 8) |
+                     (static_cast<uint32_t>(ram[offset + 2]) << 16) |
+                     (static_cast<uint32_t>(ram[offset + 3]) << 24);
+        return static_cast<int32_t>(v);
     }
     return 0;
 }
@@ -388,23 +394,54 @@ static void detect_jojo_region(const uint8_t *ram, size_t ram_size) {
     }
 }
 
+static bool try_read_fighter_dx(const uint8_t *ram, size_t ram_size, int &out_diff_x) {
+    if (!ram || ram_size < 0x100000) return false;
+    detect_jojo_region(ram, ram_size);
+
+    const int32_t deltas[3] = { g_region_delta, -0x2260, 0x340 };
+    for (int i = 0; i < 3; ++i) {
+        int32_t d = deltas[i];
+        // Check 32-bit 16.16 fixed-point X coordinates (integer part in upper 16 bits)
+        int x1_fp = read_ram32(ram, ram_size, 0x0C4FA8 + d) >> 16;
+        int x2_fp = read_ram32(ram, ram_size, 0x0C53C8 + d) >> 16;
+        int dx_fp = std::abs(x1_fp - x2_fp);
+        if (x1_fp != x2_fp && dx_fp >= 15 && dx_fp <= 900 &&
+            std::abs(x1_fp) < 2000 && std::abs(x2_fp) < 2000) {
+            out_diff_x = x1_fp - x2_fp;
+            return true;
+        }
+
+        // Check 16-bit integer X coordinates
+        int x1_16 = static_cast<int16_t>(read_ram16(ram, ram_size, 0x0C4FA8 + d));
+        int x2_16 = static_cast<int16_t>(read_ram16(ram, ram_size, 0x0C53C8 + d));
+        int dx_16 = std::abs(x1_16 - x2_16);
+        if (x1_16 != x2_16 && dx_16 >= 15 && dx_16 <= 900 &&
+            std::abs(x1_16) < 2000 && std::abs(x2_16) < 2000) {
+            out_diff_x = x1_16 - x2_16;
+            return true;
+        }
+    }
+    return false;
+}
+
 // ============================================================================
-// High-Intelligence Versus Mode Combat Bot AI (4 Difficulty Levels)
+// Permanent HARD Difficulty Versus Mode Bot AI (Zero-Freeze Guarantee)
 // ============================================================================
-static uint32_t g_ai_rng = 0x2468ACE1u;
-static int g_active_round_streak = 0;
+static uint32_t g_ai_rng = 0x5A17C3D9u;
 
 struct AiStep {
     uint16_t mask;
     int frames;
 };
 
-static constexpr int MAX_AI_SEQ = 12;
+static constexpr int MAX_AI_SEQ = 14;
 static AiStep g_ai_seq[MAX_AI_SEQ];
 static int g_ai_seq_len = 0;
 static int g_ai_seq_idx = 0;
 static int g_ai_step_rem = 0;
 static int g_ai_stand_cooldown = 0;
+static int g_ai_side_flip_timer = 0;
+static bool g_ai_facing_left = true; // P2 starts on the right facing Left
 
 static inline uint32_t ai_rand() {
     g_ai_rng = g_ai_rng * 1664525u + 1013904223u;
@@ -430,120 +467,65 @@ static void start_ai_sequence() {
     }
 }
 
-static bool probe_active_match(const uint8_t *ram, size_t ram_size,
-                               int32_t &out_delta, int &out_diff_x,
-                               uint8_t &out_p2_super, uint16_t &out_p2_stand) {
-    const int32_t candidates[3] = {
-        g_region_detected ? g_region_delta : 0,
-        -0x2260,
-        0x340
-    };
-    const int count = g_region_detected ? 1 : 3;
-
-    for (int i = 0; i < count; ++i) {
-        int32_t d = candidates[i];
-        uint8_t timer = read_ram8(ram, ram_size, 0x0C4A50 + d);
-        uint16_t p1_hp = read_ram16(ram, ram_size, 0x0C4F98 + d);
-        uint16_t p2_hp = read_ram16(ram, ram_size, 0x0C53B8 + d);
-        int16_t p1_x = static_cast<int16_t>(read_ram16(ram, ram_size, 0x0C4FA8 + d));
-        int16_t p2_x = static_cast<int16_t>(read_ram16(ram, ram_size, 0x0C53C8 + d));
-        int abs_dx = std::abs(static_cast<int>(p1_x) - static_cast<int>(p2_x));
-
-        // Relaxed range: HP up to 0x200 (512), Timer 1..99 (0x01..0x63), distinct X coords
-        if (timer >= 1 && timer <= 0x63 &&
-            p1_hp >= 1 && p1_hp <= 0x200 &&
-            p2_hp >= 1 && p2_hp <= 0x200 &&
-            p1_x != p2_x && abs_dx >= 10 && abs_dx <= 1200) {
-            if (!g_region_detected) {
-                g_region_delta = d;
-                g_region_detected = true;
-            }
-            out_delta = d;
-            out_diff_x = static_cast<int>(p1_x) - static_cast<int>(p2_x);
-            out_p2_super = read_ram8(ram, ram_size, 0x0C5684 + d);
-            out_p2_stand = read_ram16(ram, ram_size, 0x0C565E + d);
-            return true;
-        }
-    }
-    return false;
-}
-
 static void update_p2_cpu_ai() {
-    if (!g_vs_cpu_bot) {
-        g_p2_cpu_mask = 0;
-        g_active_round_streak = 0;
-        clear_ai_sequence();
-        return;
-    }
+    // Permanently locked to HARD difficulty (2)
+    g_bot_difficulty = PERMANENT_BOT_DIFFICULTY;
 
-    size_t ram_size = 0;
-    const uint8_t *ram = get_ps1_main_ram(&ram_size);
-    if (!ram || ram_size < 0x100000) {
-        g_p2_cpu_mask = 0;
-        g_active_round_streak = 0;
-        clear_ai_sequence();
-        return;
-    }
-
-    detect_jojo_region(ram, ram_size);
-
-    int32_t d = 0;
-    int diff = 0;
-    uint8_t p2_super_stocks = 0;
-    uint16_t p2_stand = 0;
-
-    if (!probe_active_match(ram, ram_size, d, diff, p2_super_stocks, p2_stand)) {
-        // Outside combat (menus, character select, KO screen): Bot stays 100% silent
-        g_active_round_streak = 0;
+    // Silent when Bot AI is disabled or when user manually toggled top button to "2P"
+    if (!g_vs_cpu_bot || g_p2_manual_mode) {
         g_p2_cpu_mask = 0;
         clear_ai_sequence();
         return;
-    }
-
-    if (g_active_round_streak < 5) {
-        g_active_round_streak++;
-        g_p2_cpu_mask = 0;
-        return;
-    }
-
-    // Automatically hand control back to 1P once combat starts
-    if (g_p2_manual_mode) {
-        g_p2_manual_mode = false;
-        g_p2_manual_mask = 0;
     }
 
     if (g_ai_stand_cooldown > 0) g_ai_stand_cooldown--;
 
-    constexpr uint16_t BTN_STAND = (1u << RETRO_DEVICE_ID_JOYPAD_B); // Cross
+    constexpr uint16_t BTN_STAND = (1u << RETRO_DEVICE_ID_JOYPAD_B); // Cross (X)
     constexpr uint16_t BTN_LIGHT = (1u << RETRO_DEVICE_ID_JOYPAD_Y); // Square
     constexpr uint16_t BTN_MED   = (1u << RETRO_DEVICE_ID_JOYPAD_X); // Triangle
     constexpr uint16_t BTN_HEAVY = (1u << RETRO_DEVICE_ID_JOYPAD_A); // Circle
     constexpr uint16_t BTN_SUPER = (1u << RETRO_DEVICE_ID_JOYPAD_R); // R1 (L+M+H)
     constexpr uint16_t BTN_UP    = (1u << RETRO_DEVICE_ID_JOYPAD_UP);
     constexpr uint16_t BTN_DOWN  = (1u << RETRO_DEVICE_ID_JOYPAD_DOWN);
+    constexpr uint16_t BTN_LEFT  = (1u << RETRO_DEVICE_ID_JOYPAD_LEFT);
+    constexpr uint16_t BTN_RIGHT = (1u << RETRO_DEVICE_ID_JOYPAD_RIGHT);
 
-    int dist_x = std::abs(diff);
-    uint16_t toward = (diff >= 0) ? (1u << RETRO_DEVICE_ID_JOYPAD_RIGHT)
-                                  : (1u << RETRO_DEVICE_ID_JOYPAD_LEFT);
-    uint16_t away   = (diff >= 0) ? (1u << RETRO_DEVICE_ID_JOYPAD_LEFT)
-                                  : (1u << RETRO_DEVICE_ID_JOYPAD_RIGHT);
+    size_t ram_size = 0;
+    const uint8_t *ram = get_ps1_main_ram(&ram_size);
+
+    int diff_x = 0;
+    int dist_x = 0;
+    bool has_ram_pos = try_read_fighter_dx(ram, ram_size, diff_x);
+
+    if (has_ram_pos) {
+        dist_x = std::abs(diff_x);
+        g_ai_facing_left = (diff_x < 0);
+    } else {
+        // Fallback distance & side estimation so the bot NEVER freezes
+        if (++g_ai_side_flip_timer >= 240) {
+            g_ai_side_flip_timer = 0;
+            g_ai_facing_left = !g_ai_facing_left;
+        }
+        uint32_t d_pick = (ai_rand() >> 12) % 3u;
+        dist_x = (d_pick == 0) ? 55 : ((d_pick == 1) ? 105 : 160);
+    }
+
+    uint16_t toward = g_ai_facing_left ? BTN_LEFT : BTN_RIGHT;
+    uint16_t away   = g_ai_facing_left ? BTN_RIGHT : BTN_LEFT;
 
     bool p1_is_attacking = (g_joypad_mask & (BTN_LIGHT | BTN_MED | BTN_HEAVY | BTN_SUPER)) != 0;
     bool p1_is_jumping   = (g_joypad_mask & BTN_UP) != 0;
 
-    // Reactive Guard & Counter-Punish on Hard (2) & Nightmare (3)
-    if (g_bot_difficulty >= 2 && dist_x < 95 && p1_is_attacking) {
+    // HARD AI: Reactive Guard & Counter-Punish when 1P attacks
+    if (p1_is_attacking && dist_x < 120) {
         uint32_t react_roll = (ai_rand() >> 8) % 100u;
-        uint32_t block_chance = (g_bot_difficulty == 3) ? 75u : 45u;
-        if (react_roll < block_chance) {
+        if (react_roll < 55u) {
             clear_ai_sequence();
             uint16_t guard_mask = away | (((ai_rand() & 1u) != 0) ? BTN_DOWN : 0);
-            push_ai_step(guard_mask, (g_bot_difficulty == 3) ? 9 : 13);
-            if (g_bot_difficulty == 3 && dist_x < 75) {
-                push_ai_step(BTN_LIGHT, 4);
-                push_ai_step(BTN_MED, 4);
-                push_ai_step(BTN_HEAVY, 5);
-            }
+            push_ai_step(guard_mask, 12);
+            push_ai_step(BTN_LIGHT, 4);
+            push_ai_step(BTN_MED, 4);
+            push_ai_step(BTN_HEAVY, 5);
             start_ai_sequence();
         }
     }
@@ -565,9 +547,9 @@ static void update_p2_cpu_ai() {
     clear_ai_sequence();
     uint32_t roll = (ai_rand() >> 8) % 100u;
 
-    // Summon Stand periodically on Normal+
-    if (g_bot_difficulty >= 1 && p2_stand >= 35 && g_ai_stand_cooldown == 0 && roll < 16u) {
-        g_ai_stand_cooldown = 210;
+    // HARD AI: Summon Stand periodically
+    if (g_ai_stand_cooldown == 0 && roll < 18u) {
+        g_ai_stand_cooldown = 180;
         push_ai_step(BTN_STAND, 4);
         push_ai_step(0, 3);
         start_ai_sequence();
@@ -575,124 +557,71 @@ static void update_p2_cpu_ai() {
         return;
     }
 
-    if (g_bot_difficulty == 0) {
-        // EASY
-        if (dist_x > 110) {
-            if (roll < 55) push_ai_step(toward, 20);
-            else if (roll < 75) push_ai_step(0, 18);
-            else {
-                push_ai_step(toward | BTN_MED, 6);
-                push_ai_step(0, 15);
-            }
+    // HARD AI Decision Tree (Aggressive Dash-Ins, Specials, Combos, Anti-Air, Supers)
+    if (p1_is_jumping && dist_x < 140 && roll < 60u) {
+        // Anti-Air Crouch Heavy
+        push_ai_step(BTN_DOWN | BTN_HEAVY, 6);
+        push_ai_step(0, 4);
+    } else if (dist_x > 130) {
+        // Long Range: Dash forward, Projectile Special (QCF + Heavy), or Jump-In
+        if (roll < 45u) {
+            push_ai_step(toward, 2);
+            push_ai_step(0, 2);
+            push_ai_step(toward, 12);
+            push_ai_step(BTN_MED, 5);
+        } else if (roll < 80u) {
+            push_ai_step(BTN_DOWN, 2);
+            push_ai_step(BTN_DOWN | toward, 2);
+            push_ai_step(toward | BTN_HEAVY, 6);
+            push_ai_step(0, 5);
         } else {
-            if (roll < 35) {
-                push_ai_step(BTN_LIGHT, 5);
-                push_ai_step(0, 16);
-            } else if (roll < 60) {
-                push_ai_step(BTN_MED, 6);
-                push_ai_step(0, 18);
-            } else {
-                push_ai_step(away, 16);
-            }
+            push_ai_step(toward | BTN_UP, 10);
+            push_ai_step(BTN_HEAVY, 6);
+            push_ai_step(0, 4);
         }
-    } else if (g_bot_difficulty == 1) {
-        // NORMAL
-        if (dist_x > 125) {
-            if (roll < 48) push_ai_step(toward, 15);
-            else if (roll < 78) {
-                push_ai_step(BTN_DOWN, 3);
-                push_ai_step(BTN_DOWN | toward, 3);
-                push_ai_step(toward | BTN_HEAVY, 6);
-                push_ai_step(0, 9);
-            } else {
-                push_ai_step(toward | BTN_UP, 10);
-                push_ai_step(BTN_HEAVY, 6);
-            }
-        } else if (dist_x > 68) {
-            if (roll < 42) push_ai_step(toward, 11);
-            else if (roll < 74) {
-                push_ai_step(BTN_MED, 5);
-                push_ai_step(BTN_HEAVY, 6);
-                push_ai_step(0, 9);
-            } else {
-                push_ai_step(away, 11);
-            }
-        } else {
-            if (roll < 48) {
-                push_ai_step(BTN_LIGHT, 4);
-                push_ai_step(BTN_MED, 5);
-                push_ai_step(0, 9);
-            } else if (roll < 75) {
-                push_ai_step(BTN_DOWN | BTN_HEAVY, 6);
-                push_ai_step(0, 9);
-            } else {
-                push_ai_step(away | BTN_DOWN, 12);
-            }
-        }
-    } else {
-        // HARD (2) & NIGHTMARE (3)
-        bool is_nightmare = (g_bot_difficulty == 3);
-        int recovery = is_nightmare ? 2 : 5;
-
-        if (p1_is_jumping && dist_x < 130 && roll < (is_nightmare ? 78u : 52u)) {
-            push_ai_step(BTN_DOWN | BTN_HEAVY, 6);
-            push_ai_step(0, recovery);
-        } else if (p2_super_stocks >= 1 && dist_x < 165 && roll < (is_nightmare ? 38u : 22u)) {
+    } else if (dist_x > 70) {
+        // Mid Range: Dash Poke, QCF Special, or Super Combo (QCF + R1)
+        if (roll < 38u) {
+            push_ai_step(toward, 2);
+            push_ai_step(0, 2);
+            push_ai_step(toward, 8);
+            push_ai_step(BTN_MED, 4);
+            push_ai_step(BTN_HEAVY, 5);
+        } else if (roll < 70u) {
+            push_ai_step(BTN_DOWN, 2);
+            push_ai_step(BTN_DOWN | toward, 2);
+            push_ai_step(toward | BTN_MED, 6);
+            push_ai_step(0, 5);
+        } else if (roll < 88u) {
+            // Super / Tandem Attempt
             push_ai_step(BTN_DOWN, 2);
             push_ai_step(BTN_DOWN | toward, 2);
             push_ai_step(toward, 2);
             push_ai_step(toward | BTN_SUPER, 6);
-            push_ai_step(0, recovery);
-        } else if (dist_x > 130) {
-            if (roll < 48) {
-                push_ai_step(toward, 2);
-                push_ai_step(0, 2);
-                push_ai_step(toward, 10);
-            } else if (roll < 80) {
-                push_ai_step(BTN_DOWN, 2);
-                push_ai_step(BTN_DOWN | toward, 2);
-                push_ai_step(toward | BTN_HEAVY, 6);
-                push_ai_step(0, recovery);
-            } else {
-                push_ai_step(toward | BTN_UP, 10);
-                push_ai_step(BTN_HEAVY, 6);
-            }
-        } else if (dist_x > 65) {
-            if (roll < 40) {
-                push_ai_step(toward, 2);
-                push_ai_step(0, 2);
-                push_ai_step(toward, 7);
-                push_ai_step(BTN_MED, 4);
-                push_ai_step(BTN_HEAVY, 5);
-            } else if (roll < 74) {
-                push_ai_step(BTN_DOWN, 2);
-                push_ai_step(BTN_DOWN | toward, 2);
-                push_ai_step(toward | BTN_MED, 6);
-                push_ai_step(0, recovery);
-            } else {
-                push_ai_step(BTN_DOWN | BTN_HEAVY, 6);
-                push_ai_step(0, recovery);
-            }
+            push_ai_step(0, 5);
         } else {
-            if (roll < 45) {
-                push_ai_step(BTN_LIGHT, 4);
-                push_ai_step(BTN_MED, 4);
-                push_ai_step(BTN_HEAVY, 5);
-                push_ai_step(BTN_DOWN, 2);
-                push_ai_step(BTN_DOWN | toward, 2);
-                push_ai_step(toward | BTN_HEAVY, 6);
-                push_ai_step(0, recovery);
-            } else if (roll < 72) {
-                push_ai_step(BTN_DOWN | BTN_LIGHT, 4);
-                push_ai_step(BTN_DOWN | BTN_MED, 5);
-                push_ai_step(toward | BTN_HEAVY, 6);
-                push_ai_step(0, recovery);
-            } else if (roll < 88) {
-                push_ai_step(toward | BTN_HEAVY, 5);
-                push_ai_step(0, recovery);
-            } else {
-                push_ai_step(away | BTN_DOWN, is_nightmare ? 7 : 11);
-            }
+            push_ai_step(BTN_DOWN | BTN_HEAVY, 6);
+            push_ai_step(0, 4);
+        }
+    } else {
+        // Close Range: Light -> Medium -> Heavy -> QCF Special Chain
+        if (roll < 48u) {
+            push_ai_step(BTN_LIGHT, 4);
+            push_ai_step(BTN_MED, 4);
+            push_ai_step(BTN_HEAVY, 5);
+            push_ai_step(BTN_DOWN, 2);
+            push_ai_step(BTN_DOWN | toward, 2);
+            push_ai_step(toward | BTN_HEAVY, 6);
+            push_ai_step(0, 4);
+        } else if (roll < 78u) {
+            push_ai_step(BTN_DOWN | BTN_LIGHT, 4);
+            push_ai_step(BTN_DOWN | BTN_MED, 5);
+            push_ai_step(toward | BTN_HEAVY, 6);
+            push_ai_step(0, 4);
+        } else {
+            push_ai_step(away | BTN_DOWN, 10);
+            push_ai_step(BTN_LIGHT, 4);
+            push_ai_step(BTN_HEAVY, 5);
         }
     }
 
@@ -701,7 +630,7 @@ static void update_p2_cpu_ai() {
 }
 
 // ============================================================================
-// Libretro Callbacks (Includes Story Mode CD/FMV & BIOS Compatibility)
+// Libretro Callbacks (Synchronous SPU + CD-DA + XA Music Compatibility)
 // ============================================================================
 static bool core_environment_cb(unsigned cmd, void *data) {
     switch (cmd) {
@@ -784,8 +713,16 @@ static bool core_environment_cb(unsigned cmd, void *data) {
                 var->value = "disabled";
                 return true;
             }
+            if (key == "pcsx_rearmed_spu_thread") {
+                var->value = "disabled";
+                return true;
+            }
+            if (key == "pcsx_rearmed_spu_reverb") {
+                var->value = "enabled";
+                return true;
+            }
             if (key == "pcsx_rearmed_spu_interpolation") {
-                var->value = "simple";
+                var->value = "gaussian";
                 return true;
             }
             return false;
@@ -897,19 +834,27 @@ static void core_video_refresh_cb(const void *data, unsigned width, unsigned hei
 static void core_audio_sample_cb(int16_t left, int16_t right) {
     if (!g_sound_enabled) return;
     std::lock_guard<std::mutex> lock(g_audio_mutex);
-    if (g_audio_buffer.size() < 32768) {
-        g_audio_buffer.push_back(left);
-        g_audio_buffer.push_back(right);
+    if (g_audio_buffer.size() + 2 > MAX_AUDIO_SAMPLES) {
+        g_audio_buffer.erase(g_audio_buffer.begin(), g_audio_buffer.begin() + 4096);
     }
+    g_audio_buffer.push_back(left);
+    g_audio_buffer.push_back(right);
 }
 
 static size_t core_audio_sample_batch_cb(const int16_t *data, size_t frames) {
     if (!g_sound_enabled || !data || frames == 0) return frames;
     std::lock_guard<std::mutex> lock(g_audio_mutex);
     size_t samples = frames * 2;
-    if (g_audio_buffer.size() + samples < 32768) {
-        g_audio_buffer.insert(g_audio_buffer.end(), data, data + samples);
+    if (samples >= MAX_AUDIO_SAMPLES) {
+        g_audio_buffer.assign(data + (samples - MAX_AUDIO_SAMPLES), data + samples);
+        return frames;
     }
+    if (g_audio_buffer.size() + samples > MAX_AUDIO_SAMPLES) {
+        size_t drop = (g_audio_buffer.size() + samples) - MAX_AUDIO_SAMPLES + 4096;
+        if (drop > g_audio_buffer.size()) drop = g_audio_buffer.size();
+        g_audio_buffer.erase(g_audio_buffer.begin(), g_audio_buffer.begin() + drop);
+    }
+    g_audio_buffer.insert(g_audio_buffer.end(), data, data + samples);
     return frames;
 }
 
@@ -1092,12 +1037,19 @@ static jboolean impl_load_game(JNIEnv *env, jstring romPath) {
 
     g_region_detected = false;
     g_region_delta = 0;
-    g_active_round_streak = 0;
     g_p2_manual_mode = false;
     g_p2_manual_mask = 0;
     g_p2_cpu_mask = 0;
+    g_bot_difficulty = PERMANENT_BOT_DIFFICULTY;
+    g_ai_facing_left = true;
+    g_ai_side_flip_timer = 0;
     clear_ai_sequence();
     g_last_saved_sram.clear();
+
+    {
+        std::lock_guard<std::mutex> lock(g_audio_mutex);
+        g_audio_buffer.clear();
+    }
 
     prepare_memcards_before_load();
 
@@ -1108,7 +1060,7 @@ static jboolean impl_load_game(JNIEnv *env, jstring romPath) {
     info.meta = nullptr;
 
     if (!p_retro_load_game(&info)) {
-        g_last_error = "Gagal memuat ROM. Gunakan format .chd atau .pbp agar Story Mode & suara berjalan penuh";
+        g_last_error = "Gagal memuat ROM. Gunakan format .cue, .chd, atau .pbp agar musik latar CD-DA berjalan";
         return JNI_FALSE;
     }
 
@@ -1190,7 +1142,7 @@ JNIEXPORT void JNICALL PKG_PREFIX##_nativeApplyConfig( \
     JNIEnv *, jobject, \
     jint bilinear, jint frameskip, jint soundEnabled, \
     jint dithering, jint enhancedRes, jint analogMode, \
-    jint vsCpuBot, jint botDifficulty \
+    jint vsCpuBot, jint /*botDifficulty*/ \
 ) { \
     g_bilinear = (bilinear != 0); \
     g_frameskip = frameskip; \
@@ -1199,7 +1151,7 @@ JNIEXPORT void JNICALL PKG_PREFIX##_nativeApplyConfig( \
     g_enhanced_res = (enhancedRes != 0); \
     g_analog_mode = (analogMode != 0); \
     g_vs_cpu_bot = (vsCpuBot != 0); \
-    g_bot_difficulty = botDifficulty; \
+    g_bot_difficulty = PERMANENT_BOT_DIFFICULTY; \
     g_vars_dirty = true; \
     if (g_game_loaded && p_retro_set_controller_port_device) { \
         p_retro_set_controller_port_device(0, g_analog_mode ? RETRO_DEVICE_ANALOG : RETRO_DEVICE_JOYPAD); \
